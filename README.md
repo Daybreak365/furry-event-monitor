@@ -1,21 +1,66 @@
-# Furry & Kemoket Event Monitor (Ticket Stub Edition)
+# Furry & Kemoket Event Monitor
 
-국내 퍼리 행사 및 일본 케모켓(けもケット) 공식 공지를 매일 자동으로 확인하여, **새로운 공지나 변경 사항이 있을 때만** 행사별 개별 **티켓 스텁형 카드 이미지**로 디스코드 웹훅에 전송하는 GitHub Actions 자동화 프로젝트입니다.
+매일 **한국 시간 08:10**에 국내 퍼리 행사와 일본 케모켓 공식 공지를 검색합니다. 새 공지가 있으면 디스코드로 행사별 티켓 카드를 보내고, 성공한 항목만 `state.json`에 기록합니다. 일정은 GitHub Actions의 실행 대기 시간에 따라 조금 늦어질 수 있습니다.
 
-## 주요 기능
-- 매일 아침 08:10 KST 자동 실행 (`cron: "10 23 * * *"`)
-- Gemini API + Google Search 그라운딩으로 최신 공식 공지 확인
-- `state.json` 해시/이력 대조로 중복 알림 완벽 차단 (새 공지 없을 시 무음)
-- 서로 다른 행사는 반드시 개별 메시지로 분리 전송
-- 2x 슈퍼샘플링 Pillow 티켓 스텁 카드(D-Day 배지, 티켓 오픈 일시, 가격, 절취선) 생성
-- `workflow_dispatch`의 `test_card` 옵션으로 API 소모 없이 카드 디자인 즉시 테스트 가능
+[Vertex AI에서 Gemini 3.5 Flash-Lite](https://docs.cloud.google.com/gemini/platform/models/gemini/3-5-flash-lite)와 [Google 검색](https://docs.cloud.google.com/gemini/platform/models/tools/grounding/grounding-with-google-search)을 사용합니다. 모델은 `gemini-3.5-flash-lite`, 위치는 `global`입니다. GitHub Actions는 매번 Google Cloud에 단기 인증합니다. 서비스 계정 키 파일과 AI Studio API 키는 필요하지 않습니다.
 
-## GitHub Secrets 설정
-저장소 `Settings > Secrets and variables > Actions`에 아래 2개를 등록하세요.
-- `GEMINI_API_KEY`: Google AI Studio API 키
-- `DISCORD_WEBHOOK_URL`: 디스코드 채널 웹훅 URL
+## 처음 한 번만 설정하기
 
-## 옵션 변경 (`.github/workflows/monitor.yml`)
-- 카드 테마: `CARD_THEME: "dark"` 또는 `"light"`
-- 모델 변경: `GEMINI_MODEL: "gemini-2.5-flash"`
-- 실행 주기: `cron` 값을 변경 (예: 아침·저녁 2회 `"10 23,11 * * *"`)
+### 1. Google Cloud에서 봇에 권한 주기
+
+[저장소를 Cloud Shell에서 열기](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/Daybreak365/furry-event-monitor.git&cloudshell_git_branch=main&cloudshell_open_in_editor=setup-vertex.sh)
+
+해당 프로젝트의 API, IAM 역할과 정책, Workload Identity Pool을 관리할 수 있는 Google 계정으로 로그인하세요. [설정 스크립트](setup-vertex.sh)를 확인한 후 저장소 폴더의 터미널에서 아래 명령을 실행하세요. `PROJECT_ID`는 [프로젝트 목록](https://console.cloud.google.com/cloud-resource-manager)에서 월 크레딧이 적용된 결제 계정에 연결된 프로젝트의 **문자열 ID**로 바꿉니다.
+
+```bash
+bash setup-vertex.sh PROJECT_ID
+```
+
+Google Cloud 권한 요청이 나오면 계정과 대상 프로젝트를 확인하세요. 스크립트는 결제 연결을 확인하고 관련 API를 활성화합니다. 기존 결제 수단이나 선불 잔액은 변경하지 않습니다. 마지막에 `{"project_id":"…","provider":"…"}` 한 줄이 나오면 중괄호까지 복사하세요. 이 값은 프로젝트와 인증 공급자의 식별 정보입니다.
+
+### 2. GitHub에 설정 한 줄 저장하기
+
+[새 저장소 시크릿 추가](https://github.com/Daybreak365/furry-event-monitor/settings/secrets/actions/new)에서 다음 값을 입력하고 **Add secret**을 누릅니다. 이미 같은 이름이 있으면 [기존 시크릿](https://github.com/Daybreak365/furry-event-monitor/settings/secrets/actions)을 수정하세요.
+
+| Name | Secret |
+| --- | --- |
+| `VERTEX_CONFIG` | 위에서 복사한 JSON 한 줄 전체 |
+| `DISCORD_WEBHOOK_URL` | 기존 값을 유지합니다. 처음 설치하는 경우에만 웹훅 URL을 저장하세요. |
+
+이 워크플로에서는 이전 `GEMINI_API_KEY`를 읽지 않습니다. 다른 곳에서 사용하는 키를 삭제할 필요가 없습니다.
+
+### 3. 전송 없이 실제 검색 확인하기
+
+[Actions에서 행사 모니터 열기](https://github.com/Daybreak365/furry-event-monitor/actions/workflows/monitor.yml) → **Run workflow** → **main**에서 두 번째 옵션인 `dry_run`만 선택하세요. 새 권한 적용에 약 5분이 걸릴 수 있습니다.
+
+`check-events` → `Verify Vertex AI search without sending`에서 `kr_furry`, `kemoket` 두 줄 모두 **Google 검색 확인**이 나오면 연결된 것입니다. 이후에는 예약 실행을 기다리거나, 두 옵션을 모두 해제하고 수동 실행할 수 있습니다. 처음 실행하면 기존 공지 중 전송 이력에 없는 내용이 게시될 수 있습니다.
+
+| 실행 모드 | 실제 Vertex AI 사용 | 디스코드 전송 | 전송 이력 변경 |
+| --- | --- | --- | --- |
+| `dry_run`만 선택 | 예 | 없음 | 없음 |
+| `test_card`만 선택 | 없음 | 샘플 2장 | 없음 |
+| 둘 다 해제 또는 매일 자동 실행 | 예 | 새 공지별 1장 | 발송 성공 건만 저장 |
+
+## 요금과 권한
+
+- 모델과 검색 사용량은 [Google Cloud 요금](https://cloud.google.com/model-garden/pricing)이 적용됩니다. `dry_run`도 실제 API를 호출합니다. [개발자 크레딧](https://me.developers.google.com/benefits)이 연결된 결제 계정을 확인하세요. 다른 서비스가 사용한 금액도 고려해야 합니다. 남은 크레딧을 초과하거나 적용 대상에서 제외된 사용료는 별도로 청구될 수 있습니다.
+- [예산 알림](https://console.cloud.google.com/billing/budgets)은 지출을 자동으로 중단하지 않습니다. 실행을 중단하려면 Actions에서 이 워크플로의 **Disable workflow**를 선택하세요.
+- [Workload Identity Federation](https://github.com/google-github-actions/auth#preferred-direct-workload-identity-federation)으로 이 저장소의 소유자 ID, 저장소 ID, `main` 브랜치, `.github/workflows/monitor.yml`, 예약·수동 실행을 확인합니다. 전용 역할 `furryEventPredict`에 모델 호출과 서비스 사용 권한(`aiplatform.endpoints.predict`, `serviceusage.services.use`)만 부여합니다. 다른 저장소에서 사용하려면 설정 스크립트와 워크플로의 신뢰 조건을 먼저 검토하세요.
+
+## 오류 확인
+
+- 인증 실패 시 `VERTEX_CONFIG` 값이 한 줄 전체인지, 등록 위치가 **Repository secrets**인지, 실행 브랜치가 `main`인지 확인하세요.
+- 403이면 설정한 프로젝트에서 Vertex AI API와 결제 계정이 활성화됐는지, 위 역할이 연결됐는지 확인하세요. 404이면 모델과 위치를, 429이면 호출 한도와 용량을 확인하세요.
+- 검색 근거가 없거나 응답이 비어 있거나 카드 전송이 실패하면 실행도 실패합니다. 한쪽 조회가 실패해도 다른 쪽에서 성공한 전송 이력은 커밋합니다. 상태 커밋이 실패하면 재실행 전 디스코드와 `state.json`을 대조하세요.
+
+## 로컬 확인
+
+Python 3.12에서 아래 테스트는 외부 API와 웹훅을 모의 처리합니다. 카드 이미지 확인에는 한글 폰트가 필요합니다. Ubuntu에서는 `fonts-noto-cjk`를 설치하세요.
+
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python monitor.py --save-sample samples
+```
+
+실제 검색 테스트는 `gcloud auth application-default login`으로 로그인한 다음 `GOOGLE_CLOUD_PROJECT` 환경 변수를 지정하고 `python monitor.py --dry-run`으로 실행합니다. 카드 테마는 `CARD_THEME` 환경 변수로 `dark` 또는 `light`를 선택할 수 있습니다.

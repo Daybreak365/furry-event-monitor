@@ -2,63 +2,111 @@ name: Furry & Kemoket Event Monitor
 
 on:
   schedule:
-    # 매일 한국시간 08:10 실행 (UTC 23:10)
-    # 하루 두 번(08:10, 20:10 KST) 실행하려면 "10 23,11 * * *" 로 변경하세요.
-    - cron: "10 23 * * *"
+    - cron: "10 23 * * *"  # 매일 08:10 KST
   workflow_dispatch:
     inputs:
       test_card:
-        description: "샘플 티켓 카드만 디스코드로 테스트 전송 (Gemini API 미호출)"
+        description: "샘플 카드 2장을 디스코드에 전송 (Vertex AI 미호출)"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Vertex AI로 실제 검색만 수행 (사용료 발생 가능, 디스코드 전송·저장 생략)"
         required: false
         default: false
         type: boolean
 
 permissions:
   contents: write
+  id-token: write
+
+concurrency:
+  group: event-monitor
+  cancel-in-progress: false
 
 jobs:
   check-events:
+    if: github.repository_id == '1502429080' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
+      - name: Check inputs and Vertex AI configuration
+        id: config
+        env:
+          SAMPLE: ${{ inputs.test_card }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CONFIG: ${{ secrets.VERTEX_CONFIG }}
+        run: |
+          if [[ "$SAMPLE" == true ]]; then
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "::error::test_card와 dry_run 중 하나만 선택하세요."
+              exit 1
+            fi
+            exit 0
+          fi
+          if ! jq -e '(.project_id | test("^[a-z][a-z0-9-]{4,28}[a-z0-9]$")) and
+              (.provider | test("^projects/[0-9]+/locations/global/workloadIdentityPools/furry-monitor/providers/github$"))' \
+              <<< "$CONFIG" >/dev/null 2>&1 || [[ -z "$CONFIG" ]]; then
+            echo "::error::README의 초기 설정을 따라 Repository secret VERTEX_CONFIG를 등록하세요."
+            exit 1
+          fi
+          project=$(jq -r .project_id <<< "$CONFIG")
+          provider=$(jq -r .provider <<< "$CONFIG")
+          echo "::add-mask::$project"
+          echo "::add-mask::$provider"
+          echo "project=$project" >> "$GITHUB_OUTPUT"
+          echo "provider=$provider" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install CJK fonts for card rendering
+        if: ${{ !inputs.dry_run }}
         run: |
           sudo apt-get update
           sudo apt-get install -y fonts-noto-cjk
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
       - name: Run sample ticket card test
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_card }}
+        if: inputs.test_card
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          CARD_THEME: "dark"
         run: python monitor.py --test-card
 
+      - name: Authenticate to Google Cloud with GitHub OIDC
+        if: ${{ !inputs.test_card }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: ${{ steps.config.outputs.project }}
+          workload_identity_provider: ${{ steps.config.outputs.provider }}
+
+      - name: Verify Vertex AI search without sending
+        if: inputs.dry_run
+        run: python monitor.py --dry-run
+
       - name: Run event monitor
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.test_card) }}
+        id: monitor
+        if: ${{ !inputs.test_card && !inputs.dry_run }}
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          GEMINI_MODEL: "gemini-2.5-flash"
-          CARD_THEME: "dark"
         run: python monitor.py
 
+      # 한쪽 조회만 실패해도 이미 전송한 다른 쪽의 내역은 보존한다.
       - name: Commit updated state.json
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.test_card) }}
+        if: ${{ !cancelled() && (steps.monitor.outcome == 'success' || steps.monitor.outcome == 'failure') }}
         run: |
-          if [ -n "$(git status --porcelain state.json)" ]; then
+          if ! git diff --quiet -- state.json; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add state.json
-            git commit -m "chore: update event monitor state"
+            git add -- state.json
+            git commit -m "chore: update event monitor state" -- state.json
             git push
           fi

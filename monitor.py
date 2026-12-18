@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 STATE_FILE = Path("state.json")
 KST = timezone(timedelta(hours=9))
-MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 CARD_THEME = os.environ.get("CARD_THEME", "dark").strip().lower()
 
 TASKS = [
@@ -82,6 +82,19 @@ THEMES = {
 }
 
 
+def vertex_client() -> genai.Client:
+    """Use the project's Vertex AI endpoint with Application Default Credentials."""
+    project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+    if not project:
+        raise SystemExit("GOOGLE_CLOUD_PROJECT가 없습니다. README의 Vertex AI 설정을 확인하세요.")
+    return genai.Client(
+        enterprise=True,  # google-genai의 Vertex AI 백엔드
+        project=project,
+        location=os.getenv("GOOGLE_CLOUD_LOCATION", "global"),
+        http_options=types.HttpOptions(api_version="v1", timeout=90_000),
+    )
+
+
 def load_state() -> dict:
     if STATE_FILE.exists():
         return json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -98,7 +111,7 @@ def save_state(state: dict) -> None:
 def extract_json(raw_text: str) -> dict:
     text = (raw_text or "").strip()
     if not text:
-        return {"has_updates": False, "updates": []}
+        raise ValueError("Vertex AI 응답이 비어 있습니다.")
 
     try:
         return json.loads(text)
@@ -114,7 +127,7 @@ def extract_json(raw_text: str) -> dict:
     if start != -1 and end != -1 and end > start:
         return json.loads(text[start : end + 1])
 
-    raise ValueError(f"JSON 파싱 실패: {text[:300]}")
+    raise ValueError("Vertex AI 응답에서 JSON을 찾지 못했습니다.")
 
 
 def make_fingerprint(item: dict) -> str:
@@ -751,22 +764,32 @@ def check_task(client: genai.Client, task: dict, task_state: dict) -> list[dict]
         contents=prompt,
         config=types.GenerateContentConfig(
             tools=[types.Tool(google_search=types.GoogleSearch())],
-            temperature=0.1,
         ),
     )
 
-    data = extract_json(response.text)
-    if not data.get("has_updates"):
-        return []
+    if not response.candidates:
+        raise ValueError("Vertex AI 응답에 결과가 없습니다.")
+    grounding = response.candidates[0].grounding_metadata
+    if not grounding or not (grounding.web_search_queries or grounding.grounding_chunks):
+        raise ValueError("Google 검색 실행을 확인할 수 없습니다.")
 
-    updates = data.get("updates") or []
+    data = extract_json(response.text)
+    if not isinstance(data, dict) or not isinstance(data.get("updates"), list):
+        raise ValueError("Vertex AI 응답에 updates 배열이 없습니다.")
+    updates = data["updates"]
+    if data.get("has_updates") is not bool(updates):
+        raise ValueError("has_updates 값과 updates 배열이 일치하지 않습니다.")
+
     sent_hashes = set(task_state.get("sent_hashes", []))
     fresh_updates = []
 
     for item in updates:
+        if not isinstance(item, dict) or not item.get("event_name") or not item.get("title"):
+            raise ValueError("행사명 또는 공지 제목이 비어 있습니다.")
         fp = make_fingerprint(item)
         if fp in sent_hashes:
             continue
+        sent_hashes.add(fp)
         item["_fingerprint"] = fp
         fresh_updates.append(item)
 
@@ -793,16 +816,22 @@ def send_discord_card(webhook_url: str, task: dict, item: dict, png_bytes: bytes
     payload = {
         "username": "행사 공지 알리미",
         "content": "\n".join(content_lines),
+        "allowed_mentions": {"parse": []},
     }
 
     filename = f"ticket_{item.get('_fingerprint', 'sample')}.png"
-    resp = requests.post(
-        webhook_url,
-        data={"payload_json": json.dumps(payload, ensure_ascii=False)},
-        files={"file": (filename, png_bytes, "image/png")},
-        timeout=20,
-    )
-    resp.raise_for_status()
+    try:
+        resp = requests.post(
+            webhook_url,
+            data={"payload_json": json.dumps(payload, ensure_ascii=False)},
+            files={"file": (filename, png_bytes, "image/png")},
+            timeout=20,
+        )
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        # HTTPError 문자열과 traceback에는 비밀 웹훅 URL이 들어갈 수 있다.
+        status = exc.response.status_code if exc.response is not None else type(exc).__name__
+        raise RuntimeError(f"Discord 웹훅 요청 실패 ({status})") from None
 
 
 def run_test_cards(save_dir: Path | None = None) -> None:
@@ -872,12 +901,18 @@ def run_test_cards(save_dir: Path | None = None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="국내 퍼리 행사 및 케모켓 공지 모니터")
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--test-card",
         action="store_true",
         help="Gemini API 호출 없이 샘플 티켓 스텁 카드 2건을 디스코드 웹훅으로 전송합니다.",
     )
-    parser.add_argument(
+    modes.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Vertex AI로 공지만 조회합니다. 디스코드 전송과 상태 저장은 생략합니다.",
+    )
+    modes.add_argument(
         "--save-sample",
         type=str,
         default=None,
@@ -893,12 +928,18 @@ def main() -> None:
         run_test_cards()
         return
 
-    webhook_url = os.environ["DISCORD_WEBHOOK_URL"]
-    api_key = os.environ["GEMINI_API_KEY"]
-    client = genai.Client(api_key=api_key)
+    webhook_url = "" if args.dry_run else os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    if not args.dry_run and not webhook_url:
+        raise SystemExit("DISCORD_WEBHOOK_URL 설정이 필요합니다.")
+    with vertex_client() as client:
+        run_monitor(client, webhook_url, dry_run=args.dry_run)
 
+
+def run_monitor(client: genai.Client, webhook_url: str, *, dry_run: bool) -> None:
     state = load_state()
     changed = False
+    failed = False
+    print(f"Vertex AI · {MODEL_NAME} · {'조회 전용' if dry_run else '실제 알림'}")
 
     for task in TASKS:
         key = task["key"]
@@ -907,7 +948,21 @@ def main() -> None:
         try:
             fresh_updates = check_task(client, task, task_state)
         except Exception as exc:
-            print(f"[{key}] 조회 중 오류 발생: {exc}")
+            failed = True
+            code = getattr(exc, "code", None)
+            detail = {
+                401: "Google Cloud 인증을 확인하세요.",
+                403: "Vertex AI API 활성화, 결제 및 IAM 권한을 확인하세요.",
+                404: "프로젝트, 위치 및 모델 지원 여부를 확인하세요.",
+                429: "호출 한도 또는 일시적인 용량 부족을 확인하세요.",
+            }.get(code, "Google Cloud 인증과 연결 상태를 확인하세요.")
+            if isinstance(exc, ValueError):
+                detail = str(exc)
+            print(f"[{key}] 조회 중 오류 발생 ({code or type(exc).__name__}) {detail}")
+            continue
+
+        if dry_run:
+            print(f"[{key}] Google 검색 확인 · 새 공지 {len(fresh_updates)}건 · 전송 및 저장 생략")
             continue
 
         if not fresh_updates:
@@ -922,7 +977,8 @@ def main() -> None:
                 png_bytes = render_ticket_stub_card(task, item)
                 send_discord_card(webhook_url, task, item, png_bytes)
             except Exception as exc:
-                print(f"[{key}] '{item.get('event_name')}' 전송 실패: {exc}")
+                failed = True
+                print(f"[{key}] 카드 생성 또는 전송 실패: {exc}")
                 continue
 
             print(f"[{key}] 개별 티켓 카드 전송 완료: {item.get('event_name')}")
@@ -949,6 +1005,8 @@ def main() -> None:
     if changed:
         save_state(state)
         print("state.json 업데이트 완료")
+    if failed:
+        raise SystemExit("행사 조회 또는 알림 전송 중 오류가 발생했습니다.")
 
 
 if __name__ == "__main__":
