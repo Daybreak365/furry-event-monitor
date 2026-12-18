@@ -1,0 +1,64 @@
+name: Furry & Kemoket Event Monitor
+
+on:
+  schedule:
+    # 매일 한국시간 08:10 실행 (UTC 23:10)
+    # 하루 두 번(08:10, 20:10 KST) 실행하려면 "10 23,11 * * *" 로 변경하세요.
+    - cron: "10 23 * * *"
+  workflow_dispatch:
+    inputs:
+      test_card:
+        description: "샘플 티켓 카드만 디스코드로 테스트 전송 (Gemini API 미호출)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  check-events:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CJK fonts for card rendering
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run sample ticket card test
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_card }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CARD_THEME: "dark"
+        run: python monitor.py --test-card
+
+      - name: Run event monitor
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.test_card) }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_MODEL: "gemini-2.5-flash"
+          CARD_THEME: "dark"
+        run: python monitor.py
+
+      - name: Commit updated state.json
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.test_card) }}
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore: update event monitor state"
+            git push
+          fi
