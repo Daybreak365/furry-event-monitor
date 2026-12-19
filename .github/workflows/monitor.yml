@@ -20,6 +20,11 @@ on:
         required: false
         default: false
         type: boolean
+      send_preview:
+        description: "실제 행사 카드 최대 3장 디스코드 테스트 전송 · 이력 변경 없음 (Vertex AI 사용)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -41,9 +46,10 @@ jobs:
           SAMPLE: ${{ inputs.test_card }}
           DRY_RUN: ${{ inputs.dry_run }}
           COLLECT: ${{ inputs.collect_only }}
+          PREVIEW: ${{ inputs.send_preview }}
           CONFIG: ${{ secrets.VERTEX_CONFIG }}
         run: |
-          if [[ "$SAMPLE $DRY_RUN $COLLECT" == *true*true* ]]; then
+          if [[ "$SAMPLE $DRY_RUN $COLLECT $PREVIEW" == *true*true* ]]; then
             echo "::error::테스트 옵션은 한 번에 하나만 선택하세요."
             exit 1
           fi
@@ -102,9 +108,15 @@ jobs:
         if: inputs.collect_only
         run: python monitor.py --collect-only
 
+      - name: Send preview of collected events without saving
+        if: inputs.send_preview
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python monitor.py --send-preview
+
       - name: Run event monitor
         id: monitor
-        if: ${{ !inputs.test_card && !inputs.dry_run && !inputs.collect_only }}
+        if: ${{ !inputs.test_card && !inputs.dry_run && !inputs.collect_only && !inputs.send_preview }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python monitor.py
