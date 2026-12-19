@@ -16,6 +16,7 @@ import announcements
 import discovery
 import events
 import goods
+import kemoket_source
 import kr_source
 import notice_media
 import ticket_card
@@ -204,6 +205,8 @@ def scan(client: genai.Client, now: datetime, watch=()):
         items, issues = events.inventory(key, records, listed, now.date())
         problems.extend(issues)
         for item in items:
+            if key == "kemoket":
+                kemoket_source.check_admission(item, pages)
             if ticket_image_budget and not item.get("ticket_start_iso"):
                 if post := post_sources.sale_post(key, item, records):
                     try:

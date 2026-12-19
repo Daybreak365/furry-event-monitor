@@ -72,3 +72,21 @@ class KemoketTest(unittest.TestCase):
         layout, = source.collect()
         self.assertEqual(layout["image_urls"], [source.BASE + "img/map_d.jpg"])
         self.assertEqual(layout["published_iso"], "")
+
+
+class SearchResultsTest(unittest.TestCase):
+    def test_placeholder_cannot_be_used_as_booking_page(self):
+        info = source.BASE + "general.html"
+        event = {"booking_url": info + "?utm_source=google", "source_url": info,
+                 "ticket_start": "판매처 확인", "price": "카탈로그 구매", "sale_notice": "2026-12-01"}
+        source.check_admission(event, {info: "調整中です しばらくお待ちください"})
+        self.assertEqual(event, {"source_url": info, "ticket_start": "일정 미확인"})
+        future = {**event, "booking_url": "https://tickets.example.org/spring"}
+        source.check_admission(future, {info: "調整中です"})
+        self.assertIn("booking_url", future)
+
+    def test_prefer_organizer_character_list_over_guessed_alias(self):
+        direct = [{"source_url": source.BASE + "kgrm2.html"}]
+        duplicate = {"title":"퍼슈트 참가 캐릭터 목록", "source_url":source.BASE + "kigurumi.html"}
+        self.assertTrue(source.same_list(duplicate, direct))
+        self.assertFalse(source.same_list({**duplicate,"source_url":source.SUITS}, direct))

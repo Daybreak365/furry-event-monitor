@@ -3,7 +3,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from unicodedata import normalize
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import notice_media
 from official_pages import _Text
@@ -12,6 +12,37 @@ BASE = "https://skypalette.jp/kemoket/"
 LIST = BASE + "list.html"
 SUITS = BASE + "kgrm.html"
 EDITION = "新春けもケット結"
+
+
+def check_admission(event, pages):
+    """A placeholder for general attendees is not proof that admission is on sale."""
+    info = pages.get(BASE + "general.html", "")
+    if "調整中です" not in info or re.search(r"チケット|カタログ|販売開始|購入はこちら", info):
+        return
+    landing = {BASE, BASE + "general.html", BASE + "gaiyou.html", BASE + "index.html"}
+
+    def is_landing(field):
+        addr = urlsplit(event.get(field, ""))
+        return addr._replace(fragment="", query="").geturl() in landing
+
+    if is_landing("booking_url"):
+        event.pop("booking_url")
+    if not event.get("booking_url") and is_landing("source_url"):
+        for field in ("price", "ticket_start_iso", "ticket_time", "sale_notice"):
+            event.pop(field, None)
+        event["ticket_start"] = "일정 미확인"
+
+
+def same_list(note, direct):
+    """Different labels or a guessed URL can refer to the same single character list."""
+    if not any(n.get("source_url") == BASE + "kgrm2.html" for n in direct):
+        return False
+    url = urlsplit(note["source_url"])
+    if url.hostname not in ("skypalette.jp", "www.skypalette.jp"):
+        return False
+    title = note["title"].replace(" ", "")
+    return (url.path == "/kemoket/kgrm2.html" or
+            (url.path == "/kemoket/kigurumi.html" and "목록" in title))
 
 
 def _page(url):

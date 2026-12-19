@@ -112,6 +112,8 @@ def attach(key, event, today):
             note = normalize(key, event, raw, today, direct=trusted)
             if not note:
                 continue
+            if not trusted and key == "kemoket" and kemoket_source.same_list(note, direct):
+                continue
             # The ticket and the admission table can be one and the same X post.
             if sale and sale == x_mirror.parse_post(note["source_url"]) and note["kind"] in ("entry", "general"):
                 if trusted:
