@@ -195,12 +195,31 @@ def get_media(key: str, notice: dict, pages: dict) -> list[tuple[str, bytes]]:
     verified = pages.get(source_url) or pages.get(source_url.split("#")[0])
     if not isinstance(verified, (list, tuple)):
         return []
-    results, seen = [], set()
-    remaining = _MAX_TOTAL
     links = [url for url in verified if _allowed_image(key, source, url)]
     selected = notice.get("image_urls")
     if isinstance(selected, list):
         links = [url for url in selected if url in links] or links
+    return _download_images(links)
+
+
+def mirror_media(post: dict | None) -> list[tuple[str, bytes]]:
+    """Load only X photos from a post already verified by x_mirror.read_post."""
+    if not isinstance(post, dict) or not isinstance(post.get("images"), list):
+        return []
+    source = _url(post.get("url"))
+    if not source or source.hostname not in _X:
+        return []
+    match = re.fullmatch(r"/([a-zA-Z0-9_]{1,15})/status/([1-9][0-9]{1,19})", source.path)
+    if not match or (match[1].lower(), match[2]) != (post.get("handle"), post.get("id")):
+        return []
+    links = [url for url in post["images"] if _allowed_image(None, source, url)]
+    return _download_images(links)
+
+
+def _download_images(links):
+    """Both callers validate origins before sharing the same file and byte limits."""
+    results, seen = [], set()
+    remaining = _MAX_TOTAL
     for url in list(dict.fromkeys(links))[:6]:
         response = _read(url, _FORMATS, remaining)
         if not response:

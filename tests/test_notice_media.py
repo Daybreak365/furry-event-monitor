@@ -103,6 +103,34 @@ class MediaTest(unittest.TestCase):
         self.assertEqual([url for url, _ in files], [urls[0], urls[2], urls[3]])
         self.assertEqual(get.call_count, 4)
 
+    @patch("notice_media.requests.get")
+    def test_mirror_accepts_dynamic_handle_but_only_x_photo_paths(self, get):
+        url = "https://pbs.twimg.com/media/abc123.jpg?name=orig"
+        post = {"url": "https://x.com/New_Con/status/123", "id": "123", "handle": "new_con",
+                "images": [None, "https://pbs.twimg.com/profile_images/file.jpg",
+                           "https://pbs.twimg.com/media/%2e%2e/other.jpg",
+                           "https://pbs.twimg.com.evil/media/file.jpg", "https://evil.net/media/file.jpg",
+                           "http://pbs.twimg.com/media/file.jpg", url, url]}
+        for invalid in (None, {}, {**post, "url": PAGE}, {**post, "handle": "other"}, {**post, "id": "456"}):
+            self.assertEqual(media.mirror_media(invalid), [])
+        get.assert_not_called()
+        image = photo()
+        get.return_value = response(image)
+        self.assertEqual(media.mirror_media(post), [(url, image)])
+        get.assert_called_once()
+        self.assertEqual(get.call_args.args[0], url)
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    @patch("notice_media.requests.get")
+    def test_mirror_rejects_mime_mismatch_small_and_over_budget_images(self, get):
+        post = {"url": "https://x.com/HowlSoup/status/123", "id": "123", "handle": "howlsoup",
+                "images": [f"https://pbs.twimg.com/media/test{i}.jpg" for i in range(4)]}
+        image = photo()
+        get.side_effect = [response(image, "image/png"), response(photo(size=(60, 60))),
+                           response(image), response(photo("blue"))]
+        with patch.object(media, "_MAX_TOTAL", len(image)+1):
+            self.assertEqual(media.mirror_media(post), [(post["images"][2], image)])
+
     def test_product_coordinates_are_yx_and_padded(self):
         data = photo()
         content = media.crop_product(data, [0, 250, 250, 750])

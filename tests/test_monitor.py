@@ -53,6 +53,8 @@ class MonitorTest(unittest.TestCase):
                 for f in self.discord.call_args.kwargs["files"].values()]}
         self.render = self.enterContext(patch("monitor.render_ticket_stub_card", return_value=b"png"))
         self.pages = self.enterContext(patch("official_pages.fetch_pages", return_value={}))
+        self.organizer_sources = self.enterContext(patch("post_sources.organizer_sources", return_value=(None, [])))
+        self.mirror = self.enterContext(patch("x_mirror.read_post", return_value=None))
         clock = self.enterContext(patch("monitor.datetime"))
         clock.now.return_value = datetime(2026, 12, 19, 13, 41, tzinfo=monitor.KST)
         self.item = {"event_name": "하울수프 27", "event_date_iso": "2027-01-16",
@@ -136,10 +138,13 @@ class MonitorTest(unittest.TestCase):
         os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
         self.state.write_text("should not be read or modified")
         event = {"event_name": "Example | Fest", "event_date_iso": "2027-01-02", "venue": "서울",
+                 "source_type": "organizer", "country_code": "KR", "event_type": "convention",
                  "source_url": "https://example.org/registration", "price": "20,000원",
                  "booking_url": "javascript:example"}
-        sources = [{"web": {"title": "Search result", "uri": "https://example.org/news"}}]
-        self.vertex.side_effect = self.batch(other=reply(result(event)), kemoket=reply(result(), references=sources))
+        sources = [{"web": {"title": "Search result", "uri": "https://example.org/news"}},
+                   {"web": {"title": "등록", "uri": event["source_url"]}}]
+        self.vertex.side_effect = self.batch(other=reply(result(event), references=sources),
+                                             kemoket=reply(result(), references=sources))
         with patch("monitor.load_state") as load, patch("monitor.save_state") as save:
             self.invoke("--collect-only")
         load.assert_not_called()
@@ -292,6 +297,7 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.invoke("--merch-demo")
         note = {"kind": "merch", "title": "굿즈 공개", "source_url": "https://x.com/HowlSoup/status/1234"}
+        self.mirror.return_value = {"url": note["source_url"], "images": [], "published_iso": "2026-12-18"}
         item = {**self.item, "notices": [note, {**note, "source_url": "https://twitter.com/howlsoup/status/1234/photo/1"}]}
         self.vertex.side_effect = self.batch(howlsoup=reply(result(self.item))) + self.batch(howlsoup=reply(result(item)))
         with patch("monitor.materials", return_value=[]), patch("monitor.save_state") as save:
@@ -358,3 +364,24 @@ class MonitorTest(unittest.TestCase):
             monitor.send_discord_card("https://example.invalid", {}, self.item, b"card",
                                       originals=[("a", b"jpeg")], verify=True)
         self.discord.assert_called_once()
+
+    def test_new_series_from_lead_to_launch_and_repeat(self):
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
+        name = "국내 예시 컨벤션 1회"
+        link = "https://example.org/first"
+        candidate = {"event_name": name, "source_url": link, "country_code": "KR"}
+        event = {**candidate, "event_date_iso":"2027-03-08", "event_type":"convention",
+                 "source_type":"organizer", "venue":"부산"}
+        sources = [{"web":{"title":"example.org","uri":link}}]
+        self.vertex.side_effect = self.batch(other=reply(json.dumps({"events": [], "candidates":[candidate]})))
+        self.invoke()
+        self.discord.assert_not_called()
+        self.assertEqual(monitor.load_state()["domestic_watch"][0]["event_name"], name)
+        for _ in range(2):
+            self.vertex.side_effect = self.batch(other=reply(result(event), references=sources))
+            self.invoke()
+        self.discord.assert_called_once()
+        self.assertIn("신규 국내 행사 공개", self.discord.call_args.kwargs["data"]["payload_json"])
+        body = self.vertex.call_args_list[len(events.TARGETS) + list(events.TARGETS).index("other")].args[0]
+        self.assertIn(name, json.loads(body.content)["contents"][0]["parts"][0]["text"])
+        self.assertEqual(monitor.load_state()["domestic_watch"][0]["until"], "2027-03-08")

@@ -76,7 +76,7 @@ class FetchTest(unittest.TestCase):
 
     @patch("official_pages.requests.get")
     def test_failures_do_not_supply_evidence(self, get):
-        self.assertEqual(pages.fetch_pages("other"), {})
+        self.assertEqual(pages.fetch_pages("unknown"), {})
         get.assert_not_called()
         response = get.return_value.__enter__.return_value
         response.headers = {"Content-Type": "text/html"}

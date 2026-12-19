@@ -10,6 +10,7 @@ import requests
 
 
 SOURCES = {
+    "other": ("https://sites.google.com/view/gwangjupaws",),
     "furryjoa": ("https://www.furryjoa.com/",),
     "howlsoup": ("https://suwonmesse.com/event_document/?mod=document&uid=705",),
     "furst": ("https://furst-class.com/register/", "https://furst-class.com/2026event"),

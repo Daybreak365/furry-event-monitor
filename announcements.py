@@ -6,6 +6,7 @@ import events
 import kemoket_source
 import kr_source
 import notice_media
+import x_mirror
 
 KINDS = {
     "merch": "공식 굿즈", "map": "부스 배치도·목록", "entry": "입장 안내",
@@ -40,6 +41,10 @@ def normalize(key, event, raw, today, *, direct=False):
         # Discovery can still link to another organizer. Never fetch arbitrary domains.
         if key != "other" or urlsplit(event["source_url"]).hostname != urlsplit(source).hostname:
             return None
+        if x_mirror.parse_post(source):
+            organizer = x_mirror.parse_post(event["source_url"])
+            if not organizer or x_mirror.parse_post(source)[0] != organizer[0]:
+                return None
     if kind not in KINDS:
         kind = "general"
     published = plain(raw.get("published_iso"))
@@ -69,9 +74,16 @@ def normalize(key, event, raw, today, *, direct=False):
     page = urlsplit(source)
     canonical = events.comparable("booking_url", source)
     if page.hostname in ("x.com", "twitter.com", "www.x.com", "www.twitter.com"):
-        if "/status/" not in page.path.lower():
+        address = x_mirror.parse_post(source)
+        if not address:
             return None
-        canonical = "x/" + page.path.lower().split("/status/")[-1].split("/")[0]
+        if not direct:
+            post = x_mirror.read_post(source)
+            if not post:
+                return None
+            notice.update(source_url=post["url"], image_urls=post["images"],
+                          published_iso=post["published_iso"])
+        canonical = "x/" + address[1]
     identity = [event["_id"], kind, canonical]
     # A news index can host multiple announcements without individual permalinks.
     # For the fixed, edition-specific pages use the same key even when a search
@@ -94,13 +106,19 @@ def attach(key, event, today):
         except (ValueError, OSError, AssertionError) as exc:
             print(f"[{key}] 공지 직접 조회 실패 ({type(exc).__name__}) · 검색 결과 사용")
     by_id = {}
+    sale = x_mirror.parse_post(event.get("source_url")) if event.get("ticket_start_iso") else None
     for trusted, records in ((True, direct), (False, event.get("notices", []))):
         for raw in records:
             note = normalize(key, event, raw, today, direct=trusted)
             if not note:
                 continue
-            if trusted and key == "howlsoup" and note["kind"] == "entry" and note["rows"] and note["side"]:
-                event["rows"] = [note["rows"][0], note["side"][0]]
+            # The ticket and the admission table can be one and the same X post.
+            if sale and sale == x_mirror.parse_post(note["source_url"]) and note["kind"] in ("entry", "general"):
+                if trusted:
+                    event["ticket_summary"] = note["summary"]
+                continue
+            if trusted and key == "howlsoup" and event.get("sale_notice", "") > note["published_iso"]:
+                continue
             by_id.setdefault(note["_uid"], note)
     event["notices"] = list(by_id.values())
     # Do not also send the legacy date-only card for a full, separately tracked post.

@@ -4,6 +4,33 @@ import re
 import official_pages
 
 
+# Verified organizer posts for HowlSoup 27 only. These URLs are discovery seeds.
+HOWLSOUP_POSTS = (
+    "https://x.com/HowlSoup/status/2128795647780483535",  # 귀가택배
+    "https://x.com/HowlSoup/status/2130225876608725404",  # 입장 특전
+    "https://x.com/HowlSoup/status/2133487381055472005",  # 특별 굿즈
+)
+
+
+def howlsoup_tickets() -> dict:
+    """HowlSoup 27 only. The organizer's second and third images give prices and hours."""
+    # The venue summary conflates the basic and walk-up tiers. Public entry starts
+    # with early+ at 10:00. The basic price buys noon entry, not early+ admission.
+    return {
+        "event_name": "하울수프 27", "venue": "수원메쎄 HALL 2",
+        "event_date_iso": "2027-01-16", "event_end_date_iso": "2027-01-16",
+        "event_time": "10:00-17:00", "price": "20,000원",
+        "source_url": "https://x.com/HowlSoup/status/2125152441775612381",
+        "sale_notice": "2026-11-24", "ticket_start_iso": "2026-12-19", "ticket_time": "00:00",
+        "booking_url": "https://witchform.com/payform/?uuid=HSHKGSFEEK",
+        "rows": [{"label": "기본 입장", "value": "12:00 · 사전 예매"},
+                 {"label": "예매 마감", "value": "1월 5일 23:00"}],
+        "details": "윗치폼에서 2027년 1월 5일 23:00까지 예매합니다. "
+                   "얼리+ 10:00 25,000원, 얼리 11:00 23,000원, 기본 12:00 20,000원, "
+                   "현장 13:00 25,000원입니다. 퍼슈터 옵션은 입장권과 별도로 10,000원입니다.",
+    }
+
+
 # Keep poster matching independent from other images on the same page (e.g. site logos).
 _EDITIONS = {
     "howlsoup": ("하울수프 27", "행사",
@@ -36,20 +63,19 @@ def collect(key: str) -> list[dict]:
     event, text, images = _listing(key)
     if not event:
         return []
-    # Neither page states a publication date. Never convert the event date into one.
-    notice = {"source_url": event["source_url"], "image_urls": images, "published_iso": ""}
     if key == "howlsoup":
-        closing = re.search(r"입장 마감\s*:\s*((?:[01]\d|2[0-3]):[0-5]\d)", text)
-        if not closing or not event.get("price") or not event.get("event_time"):
+        ticket = howlsoup_tickets()
+        if event["event_date_iso"] != ticket["event_date_iso"]:
             return []
-        price, cutoff = event["price"], closing[1]
-        return [dict(notice, kind="entry", title="등록 방법과 입장 마감 안내", badge="입장 안내",
-                     summary=f"사전·현장 등록은 모두 {price}이며 입장은 {cutoff}에 마감합니다.",
-                     rows=[{"label": "등록 방법", "value": "사전 등록 또는 현장 등록"},
-                           {"label": "관람 시간", "value": event["event_time"]}],
-                     side=[{"label": "입장 마감", "value": cutoff},
-                           {"label": "일반 입장료", "value": price}])]
+        return [dict(kind="entry", title="입장권별 가격과 입장 시간", badge="입장 안내",
+                     source_url=ticket["source_url"], published_iso=ticket["sale_notice"],
+                     image_urls=[], summary=ticket["details"],
+                     rows=[{"label": "기본 입장", "value": "12:00 · 20,000원"},
+                           {"label": "현장 구매", "value": "13:00 · 25,000원"}],
+                     side=[ticket["rows"][1], {"label": "퍼슈터 옵션", "value": "+10,000원"}])]
 
+    # The FurryJoA page doesn't state its publication date.
+    notice = {"source_url": event["source_url"], "image_urls": images, "published_iso": ""}
     theme = re.search(r"2027 테마\s*:\s*([가-힣 ]{2,32})\s+제\d+회", text)
     if not theme or "테마 의상은 필수가 아니" not in text or "퍼슈트, 코스프레, 바운딩" not in text:
         return []

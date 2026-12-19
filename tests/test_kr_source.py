@@ -1,6 +1,8 @@
 import unittest
+from datetime import date
 from unittest.mock import patch
 
+import events
 import kr_source
 import official_pages
 
@@ -21,7 +23,7 @@ class KoreanPagesTest(unittest.TestCase):
         self.addCleanup(official_pages.read_html.cache_clear)
 
     @patch("official_pages.requests.get")
-    def test_same_document_for_dates_notice_and_image(self, get):
+    def test_organizer_times_and_prices_override_venue_summary_but_keep_its_poster(self, get):
         doc = get.return_value.__enter__.return_value
         doc.status_code = 200
         doc.headers = {"Content-Type": "text/html"}
@@ -29,13 +31,33 @@ class KoreanPagesTest(unittest.TestCase):
         self.assertTrue(official_pages.fetch_pages("howlsoup"))
         notice, = kr_source.collect("howlsoup")
         self.assertEqual(notice["kind"], "entry")
-        self.assertEqual(notice["published_iso"], "")
-        self.assertIn("15:30", notice["summary"])
-        self.assertEqual(kr_source.poster("howlsoup"), (notice["source_url"], [HOWL_IMAGE]))
+        self.assertEqual(notice["published_iso"], "2026-11-24")
+        self.assertEqual(notice["source_url"], "https://x.com/HowlSoup/status/2125152441775612381")
+        self.assertIn("기본 12:00 20,000원", notice["summary"])
+        self.assertIn("현장 13:00 25,000원", notice["summary"])
+        self.assertNotIn("15:30", notice["summary"])
+        self.assertEqual(notice["image_urls"], [])
+        self.assertEqual(kr_source.poster("howlsoup"), (official_pages.SOURCES["howlsoup"][0], [HOWL_IMAGE]))
         self.assertEqual(get.call_count, 1)
         self.assertFalse(official_pages.read_html("https://example.org/untrusted"))
         self.assertFalse(kr_source.collect("other"))
         self.assertEqual(get.call_count, 1)
+
+    @patch("official_pages.requests.get", side_effect=AssertionError("must work offline"))
+    def test_confirmed_ticket_record_as_inventory_source(self, get):
+        ticket = kr_source.howlsoup_tickets()
+        items, issues = events.inventory("howlsoup", [], ticket, date(2026, 12, 19))
+        self.assertEqual(issues, [])
+        event, = items
+        self.assertEqual(event["_id"], "howlsoup:27")
+        self.assertEqual(event["event_time"], "10:00-17:00")
+        self.assertEqual(event["ticket_start"], "2026-12-19 00:00")
+        self.assertEqual(event["price"], "20,000원")
+        self.assertEqual(event["booking_url"], "https://witchform.com/payform/?uuid=HSHKGSFEEK")
+        self.assertIn("1월 5일 23:00", event["details"])
+        self.assertIn("12:00", event["rows"][0]["value"])
+        self.assertEqual(events.inventory("howlsoup", [], ticket, date(2027, 1, 17)), ([], []))
+        get.assert_not_called()
 
     @patch("official_pages.read_html")
     def test_theme_and_poster(self, read):
@@ -52,6 +74,8 @@ class KoreanPagesTest(unittest.TestCase):
         read.return_value = HOWL.replace("하울수프 27", "하울수프 26")
         self.assertEqual(kr_source.collect("howlsoup"), [])
         self.assertEqual(kr_source.poster("howlsoup"), ("", []))
+        read.return_value = HOWL.replace("2027-01-16", "2028-01-16")
+        self.assertEqual(kr_source.collect("howlsoup"), [])
         read.return_value = JOA.replace("2027", "2028")
         self.assertEqual(kr_source.collect("furryjoa"), [])
         for page in [JOA.replace("www.funzinnu.com", "example.org"), JOA.replace("포스터", "로고")]:
