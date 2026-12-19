@@ -93,7 +93,7 @@ class FeedTest(unittest.TestCase):
         photo = {"images": ["https://pbs.twimg.com/media/photo.png"]}
         get.side_effect = {SALE: post(SALE, "howlsoup", "티켓") | photo,
                            GOODS: post(GOODS, "howlsoup", "굿즈"),
-                           OTHER: post(OTHER, "someone", "하울수프 개인글")}.get
+                           OTHER: post(OTHER, "someone", "하울수프 굿즈 개인글")}.get
         with patch("builtins.print") as logged:
             x_feed.verify({"howlsoup": [SALE, GOODS], "kr": [SALE, OTHER]}, NOW.date())
         log = str(logged.call_args_list)
@@ -101,3 +101,8 @@ class FeedTest(unittest.TestCase):
             self.assertIn(expected, log)
         for hidden in ("개인글", SALE, OTHER, "someone", "photo.png"):
             self.assertNotIn(hidden, log)
+
+    @patch("x_mirror._fetch")
+    def test_short_query_excludes_chatter(self, get):
+        get.return_value = post(SALE, "visitor", "하울수프 빨리 가고 싶다")
+        self.assertEqual(x_feed.read(json.dumps({"kr": [SALE]}), NOW.date()), ({}, {}))

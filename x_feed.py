@@ -34,7 +34,10 @@ def _topic(text, sources):
     if sources & {"new", "kr"}:
         for name, aliases in events.ALIASES.items():
             if name != "kemoket" and any(alias in text for alias in aliases):
-                return name
+                if any(word in text for word in ("티켓", "입장", "예매", "굿즈", "부스", "등록", "배치",
+                                                 "판매", "공지", "모집", "일정", "안내", "변경", "취소")):
+                    return name
+                return None
         if "new" in sources and any(word in text for word in ("퍼리", "퍼슈트", "수인")):
             return "other"
 

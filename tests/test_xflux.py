@@ -141,7 +141,8 @@ class XFluxTests(unittest.TestCase):
         check.assert_called_once_with({"howlsoup": [POST], "kr": [POST]})
         self.sleep.assert_called_once_with(61)
         self.assertEqual(self.get.call_count, 3)
-        self.assertEqual(self.get.call_args_list[1], self.get.call_args_list[2])
+        self.assertEqual(self.get.call_args_list[1].args, self.get.call_args_list[2].args)
+        self.assertEqual(self.get.call_args.kwargs["params"]["q"], xflux.SIMPLE_SEARCHES["kr"])
         self.assertNotIn(KEY, self.log.getvalue())
 
     def test_failed_search_still_checks_available_timeline_and_reports_failure(self):

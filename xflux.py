@@ -10,12 +10,18 @@ import requests
 HANDLES = {"howlsoup": "howlsoup", "furryjoa": "furryjoa", "furraid": "furraid_kr",
            "furst": "furstclass_kr", "kemoket": "kemoket"}
 SEARCHES = {
-    "kr": ('(하울수프 OR 하울스프 OR 퍼리조아 OR "퍼:레이드" OR "FURST CLASS" OR 퍼스트클래스) '
-           '(입장권 OR 티켓 OR 예매 OR 등록 OR 굿즈 OR 부스 OR 배치도 OR 공지)'),
+    "kr": ('(하울수프 OR 퍼리조아 OR "퍼:레이드" OR "FURST CLASS") '
+           '(티켓 OR 예매 OR 굿즈 OR 부스 OR 공지)'),
     "new": ('("퍼리 컨벤션" OR "퍼리 행사" OR "퍼리 온리전" OR "퍼슈트 행사" OR "수인 온리전" '
             'OR "퍼슈트 축제") (개최 OR 참가 OR 부스 OR 모집 OR 예매 OR 일정) lang:ko'),
     "jp": ('(新春けもケット OR 新春けもケ OR けもケット結) '
            '(カタログ OR 配置図 OR お品書き OR 入場 OR グッズ OR 着ぐるみ)'),
+}
+# A shorter alternative for intermittent server errors. Keep one search per minute.
+SIMPLE_SEARCHES = {
+    "kr": "하울수프 OR 퍼리조아 OR FURSTCLASS OR FURRAID",
+    "new": '"퍼리 행사" OR "퍼리 컨벤션" OR "퍼리 온리전" OR "퍼슈트 행사"',
+    "jp": "新春けもケット OR 新春けもケ",
 }
 # Cron is UTC. The daily Vertex job runs on the last of these slots at 08:10 KST.
 SLOTS = {"10 5 * * *": "new", "10 11 * * *": "kr", "10 17 * * *": "jp", "10 23 * * *": "kr"}
@@ -43,10 +49,10 @@ def _ids(rows, limit):
     return list(ids)
 
 
-def request(key, source):
+def request(key, source, *, simple=False):
     if source in SEARCHES:
         route = "/search"
-        params = {"q": SEARCHES[source], "limit": 20}
+        params = {"q": (SIMPLE_SEARCHES if simple else SEARCHES)[source], "limit": 20}
     else:
         route = f"/users/{HANDLES[source]}/tweets"
         params = {"limit": 10}
@@ -124,9 +130,9 @@ def poll(key, schedule, *, probe=False, path=CACHE):
         if source in SEARCHES and status in ("HTTP 500", "HTTP 502", "HTTP 504"):
             # A failed search still counts against the per-minute cap. Never retry
             # an exhausted budget, authentication failure, or daily service cap.
-            print(f"[XFlux] {source} · {status} · 61초 후 한 번만 재시도", flush=True)
+            print(f"[XFlux] {source} · {status} · 61초 후 짧은 검색식으로 한 번만 재시도", flush=True)
             time.sleep(61)
-            ids, status = request(key, source)
+            ids, status = request(key, source, simple=True)
         size = f" · 원문 ID {len(ids)}건" if ids is not None else ""
         print(f"[XFlux] {source} · {status}{size}", flush=True)
         health.append(ids is not None)
