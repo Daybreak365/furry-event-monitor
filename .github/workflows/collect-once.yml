@@ -1,0 +1,18 @@
+name: Verify collection without a webhook
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/collect-once.yml']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository_id == '1502429080' && github.event.before == '82ecbbaddca15df5fd95a45fdf7fa98c0df09a52' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Collect only (no notification or state update)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run monitor.yml --repo Daybreak365/furry-event-monitor --ref main -f collect_only=true
