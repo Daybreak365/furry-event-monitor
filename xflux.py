@@ -19,9 +19,9 @@ SEARCHES = {
 }
 # A shorter alternative for intermittent server errors. Keep one search per minute.
 SIMPLE_SEARCHES = {
-    "kr": "하울수프 OR 퍼리조아 OR FURSTCLASS OR FURRAID",
-    "new": '"퍼리 행사" OR "퍼리 컨벤션" OR "퍼리 온리전" OR "퍼슈트 행사"',
-    "jp": "新春けもケット OR 新春けもケ",
+    "kr": "하울수프",
+    "new": "퍼리 행사",
+    "jp": "新春けもケット",
 }
 # Cron is UTC. The daily Vertex job runs on the last of these slots at 08:10 KST.
 SLOTS = {"10 5 * * *": "new", "10 11 * * *": "kr", "10 17 * * *": "jp", "10 23 * * *": "kr"}
@@ -49,10 +49,10 @@ def _ids(rows, limit):
     return list(ids)
 
 
-def request(key, source, *, simple=False):
+def request(key, source, *, fallback=""):
     if source in SEARCHES:
         route = "/search"
-        params = {"q": (SIMPLE_SEARCHES if simple else SEARCHES)[source], "limit": 20}
+        params = {"q": fallback or SEARCHES[source], "limit": 10 if fallback else 20}
     else:
         route = f"/users/{HANDLES[source]}/tweets"
         params = {"limit": 10}
@@ -63,14 +63,22 @@ def request(key, source, *, simple=False):
             status = response.status_code
             if status != 200:
                 code = ""
-                if status in (429, 503):
+                if status in (429, 500, 502, 503, 504):
                     try:
-                        code = response.json().get("code")
+                        body = response.json()
+                        code = body.get("code")
+                        if not code and status == 500:
+                            # Report only fixed categories, never the provider's raw message.
+                            message = str(body.get("error", "")).lower()
+                            for term in ("quota", "rate limit", "budget", "upstream", "timeout",
+                                         "unavailable", "database", "internal server error"):
+                                if term in message:
+                                    return None, "HTTP 500 " + term
                     except (AttributeError, ValueError):
                         pass
                 if code not in ("QUOTA_EXCEEDED", "SEARCH_TWEET_BUDGET_EXCEEDED",
                                 "SEARCH_DAILY_SPEND_CAP", "SEARCH_RATE_LIMITED",
-                                "SEARCH_EMPTY_COOLDOWN", "RATE_LIMIT_EXCEEDED"):
+                                "SEARCH_EMPTY_COOLDOWN", "RATE_LIMIT_EXCEEDED", "UPSTREAM_ERROR"):
                     code = ""
                 return None, f"HTTP {status} {code}".strip()
             data = response.json()
@@ -127,12 +135,14 @@ def poll(key, schedule, *, probe=False, path=CACHE):
             # Free: 3 calls per 60 seconds, including at most one search.
             time.sleep(61)
         ids, status = request(key, source)
-        if source in SEARCHES and status in ("HTTP 500", "HTTP 502", "HTTP 504"):
+        if (source in SEARCHES and status.startswith(("HTTP 500", "HTTP 502", "HTTP 504"))
+                and not any(tag in status.lower() for tag in ("quota", "rate", "budget", "cap"))):
             # A failed search still counts against the per-minute cap. Never retry
             # an exhausted budget, authentication failure, or daily service cap.
             print(f"[XFlux] {source} · {status} · 61초 후 짧은 검색식으로 한 번만 재시도", flush=True)
             time.sleep(61)
-            ids, status = request(key, source, simple=True)
+            fallback = "퍼리조아" if schedule == "10 11 * * *" else SIMPLE_SEARCHES[source]
+            ids, status = request(key, source, fallback=fallback)
         size = f" · 원문 ID {len(ids)}건" if ids is not None else ""
         print(f"[XFlux] {source} · {status}{size}", flush=True)
         health.append(ids is not None)

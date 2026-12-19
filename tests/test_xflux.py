@@ -143,6 +143,14 @@ class XFluxTests(unittest.TestCase):
         self.assertEqual(self.get.call_count, 3)
         self.assertEqual(self.get.call_args_list[1].args, self.get.call_args_list[2].args)
         self.assertEqual(self.get.call_args.kwargs["params"]["q"], xflux.SIMPLE_SEARCHES["kr"])
+        self.assertEqual(self.get.call_args.kwargs["params"]["limit"], 10)
+        self.assertNotIn(KEY, self.log.getvalue())
+
+    def test_no_retry_when_500_describes_quota(self):
+        self.get.side_effect = [self.get.return_value, response({"error": "quota " + KEY}, 500)]
+        _, ok = xflux.poll(KEY, "", probe=True)
+        self.assertFalse(ok)
+        self.sleep.assert_not_called()
         self.assertNotIn(KEY, self.log.getvalue())
 
     def test_failed_search_still_checks_available_timeline_and_reports_failure(self):
