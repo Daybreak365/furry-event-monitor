@@ -11,7 +11,12 @@ on:
         default: false
         type: boolean
       dry_run:
-        description: "Vertex AI로 실제 검색만 수행 (사용료 발생 가능, 디스코드 전송·저장 생략)"
+        description: "새 공지만 조회 · 전송·저장 없음 (Vertex AI 사용)"
+        required: false
+        default: false
+        type: boolean
+      collect_only:
+        description: "행사 정보 수집 테스트 · 기존 공지 포함 · 전송·저장 없음 (Vertex AI 사용)"
         required: false
         default: false
         type: boolean
@@ -35,13 +40,14 @@ jobs:
         env:
           SAMPLE: ${{ inputs.test_card }}
           DRY_RUN: ${{ inputs.dry_run }}
+          COLLECT: ${{ inputs.collect_only }}
           CONFIG: ${{ secrets.VERTEX_CONFIG }}
         run: |
+          if [[ "$SAMPLE $DRY_RUN $COLLECT" == *true*true* ]]; then
+            echo "::error::테스트 옵션은 한 번에 하나만 선택하세요."
+            exit 1
+          fi
           if [[ "$SAMPLE" == true ]]; then
-            if [[ "$DRY_RUN" == true ]]; then
-              echo "::error::test_card와 dry_run 중 하나만 선택하세요."
-              exit 1
-            fi
             exit 0
           fi
           if ! jq -e '(.project_id | test("^[a-z][a-z0-9-]{4,28}[a-z0-9]$")) and
@@ -61,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install CJK fonts for card rendering
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && !inputs.collect_only }}
         run: |
           sudo apt-get update
           sudo apt-get install -y fonts-noto-cjk
@@ -92,9 +98,13 @@ jobs:
         if: inputs.dry_run
         run: python monitor.py --dry-run
 
+      - name: Collect current events without sending
+        if: inputs.collect_only
+        run: python monitor.py --collect-only
+
       - name: Run event monitor
         id: monitor
-        if: ${{ !inputs.test_card && !inputs.dry_run }}
+        if: ${{ !inputs.test_card && !inputs.dry_run && !inputs.collect_only }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python monitor.py

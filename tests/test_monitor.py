@@ -18,10 +18,12 @@ def result(*items):
     return json.dumps({"has_updates": bool(items), "updates": list(items)})
 
 
-def reply(text, *, searched=True):
+def reply(text, *, searched=True, references=None):
     candidate = {"content": {"role": "model", "parts": [{"text": text}]}}
     if searched:
         candidate["groundingMetadata"] = {"webSearchQueries": ["event schedule"]}
+        if references:
+            candidate["groundingMetadata"]["groundingChunks"] = references
     return httpx.Response(200, json={"candidates": [candidate]})
 
 
@@ -108,3 +110,51 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.invoke("--dry-run")
         self.vertex.assert_not_called()
+
+    def test_collection_includes_existing_events_and_does_not_touch_state(self):
+        summary = Path(self.tmp) / "summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
+        self.state.write_text("should not be read or modified")
+        event = {"event_name": "Example | Fest", "event_date_venue": "1월 2일 · 서울",
+                 "source_url": "https://example.org/registration", "price": "20,000원",
+                 "ticket_start": "안내 예정", "booking_url": "javascript:example"}
+        sources = [{"web": {"title": "Search result", "uri": "https://example.org/news"}}]
+        self.vertex.side_effect = [reply(json.dumps({"events": [event]})),
+                                   reply('{"events":[]}', references=sources)]
+        with patch("monitor.load_state") as load, patch("monitor.save_state") as save:
+            self.invoke("--collect-only")
+        load.assert_not_called()
+        save.assert_not_called()
+        self.assertEqual(self.state.read_text(), "should not be read or modified")
+        self.discord.assert_not_called()
+        self.render.assert_not_called()
+        self.assertEqual(self.vertex.call_count, 2)
+        for call in self.vertex.call_args_list:
+            body = json.loads(call.args[0].content)
+            self.assertIn("googleSearch", body["tools"][0])
+            prompt = body["contents"][0]["parts"][0]["text"]
+            self.assertIn("공지 게시일에 관계없이", prompt)
+            self.assertNotIn("has_updates", prompt)
+            self.assertNotIn("sent_hashes", prompt)
+        report = summary.read_text()
+        for value in (r"Example \| Fest", "안내 예정", "20,000원", "1월 2일 · 서울",
+                      "https://example.org/registration", "수집 0건", "event schedule",
+                      "[Search result](<https://example.org/news>)"):
+            self.assertIn(value, report)
+        self.assertNotIn("javascript:", report)
+
+    def test_collection_keeps_partial_results_on_failed_search(self):
+        summary = Path(self.tmp) / "summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        self.vertex.side_effect = [reply('{"events":[]}', searched=False),
+                                   reply('{"events":[{"event_name":"Kemoket"}]}')]
+        with self.assertRaises(SystemExit) as error:
+            self.invoke("--collect-only")
+        self.assertTrue(error.exception.code)
+        report = summary.read_text()
+        self.assertIn("조회 실패", report)
+        self.assertNotIn("수집 0건", report)
+        self.assertIn("Kemoket", report)
+        self.assertFalse(self.state.exists())
+        self.discord.assert_not_called()
