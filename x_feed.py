@@ -2,7 +2,7 @@
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import events
@@ -22,7 +22,7 @@ def _ids(raw):
             rows = data.get(name)
             if isinstance(rows, list):
                 # Limit requests even on convention days or after a malformed response.
-                for value in rows[:16]:
+                for value in rows[:40 if name == "kr" else 20]:
                     if isinstance(value, str) and xflux.ID.fullmatch(value):
                         sources.setdefault(value, set()).add(name)
     return sources
@@ -46,9 +46,13 @@ def read(raw, today):
     if not sources:
         return official, hints
     authors = {v: k for k, v in xflux.HANDLES.items()}
+    resolved = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for post_id, post in zip(sources, pool.map(x_mirror.read_id, sources)):
-            if not post or post["text"].startswith("RT @"):
+            if not post:
+                continue
+            resolved += 1
+            if post["text"].startswith("RT @"):
                 continue
             published = events.iso_day(post["published_iso"])
             if not published or not today - timedelta(days=45) <= published <= today:
@@ -71,7 +75,7 @@ def read(raw, today):
                 hint = " ".join(hint.split())[:180]
                 if hint and hint not in hints.setdefault(key, []) and len(hints[key]) < 6:
                     hints[key].append(hint)
-    print(f"[XFlux] 원문 확인 대상 {len(sources)}건 · 공식 {sum(map(len, official.values()))}건 · "
+    print(f"[XFlux] 원문 확인 {resolved}/{len(sources)}건 · 공식 {sum(map(len, official.values()))}건 · "
           f"검색 단서 {sum(map(len, hints.values()))}건")
     return official, hints
 
@@ -109,3 +113,23 @@ def official_records(key, records):
         if "source_url" in row or not had_source:
             accepted.append(row)
     return accepted
+
+
+def verify(ids, today):
+    """Check actual source resolution without Vertex AI, Discord or raw post logs."""
+    official, hints = read(json.dumps(ids), today)
+    howl = official.get("howlsoup", [])
+    tickets = sum(bool(re.search(r"티켓|입장권|예매", p["text"])) for p in howl)
+    goods = sum("굿즈" in p["text"] for p in howl)
+    photos = sum(bool(p["images"]) for p in howl)
+    print(f"[XFlux] 하울수프 공식 원문 {len(howl)}건 · 티켓 관련 {tickets}건 · "
+          f"굿즈 관련 {goods}건 · 사진 포함 {photos}건")
+    if ids.get("howlsoup") and not howl:
+        print("::warning::하울수프 최근 공식 원문이 확인되지 않았습니다. 미러 상태와 게시일을 확인하세요.")
+    return official, hints
+
+
+if __name__ == "__main__":
+    sample = xflux.main()
+    if sample is not None:
+        verify(sample, datetime.now(timezone(timedelta(hours=9))).date())

@@ -87,3 +87,17 @@ class FeedTest(unittest.TestCase):
         self.assertIn("제1회 퍼리 행사 모집", prompts["other"])
         self.assertNotIn(GOODS, prompts["other"])
         self.assertNotIn("제1회 퍼리 행사 모집", prompts["kemoket"])
+
+    @patch("x_mirror._fetch")
+    def test_probe_shows_counts_without_participant_content(self, get):
+        photo = {"images": ["https://pbs.twimg.com/media/photo.png"]}
+        get.side_effect = {SALE: post(SALE, "howlsoup", "티켓") | photo,
+                           GOODS: post(GOODS, "howlsoup", "굿즈"),
+                           OTHER: post(OTHER, "someone", "하울수프 개인글")}.get
+        with patch("builtins.print") as logged:
+            x_feed.verify({"howlsoup": [SALE, GOODS], "kr": [SALE, OTHER]}, NOW.date())
+        log = str(logged.call_args_list)
+        for expected in ("원문 확인 3/3건", "검색 단서 1건", "티켓 관련 1건", "굿즈 관련 1건", "사진 포함 1건"):
+            self.assertIn(expected, log)
+        for hidden in ("개인글", SALE, OTHER, "someone", "photo.png"):
+            self.assertNotIn(hidden, log)

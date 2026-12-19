@@ -66,7 +66,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install requests==2.34.2
+      - run: python -m pip install requests==2.34.2 Pillow==13.0.0
       - name: Restore recent public post IDs
         if: github.event_name == 'schedule'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -81,7 +81,7 @@ jobs:
           XFLUX_API_KEY: ${{ secrets.XFLUX_API_KEY }}
           XFLUX_SCHEDULE: ${{ github.event.schedule }}
           XFLUX_PROBE: ${{ github.event_name == 'push' || inputs.test_x }}
-        run: python xflux.py
+        run: python x_feed.py
 
   check-events:
     needs: xflux

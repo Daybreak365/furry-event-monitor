@@ -143,19 +143,15 @@ def main():
         print("[XFlux] XFLUX_API_KEY 미등록 · 기존 수집 경로 유지")
         if probe:
             raise SystemExit(1)
-        return
+        return None
     ids, ok = poll(key, schedule, probe=probe)
     if probe:
         if not ok:
             raise SystemExit("XFlux 연결 테스트 실패 · 위의 상태를 확인하세요.")
         print("[XFlux] 계정 조회 및 키워드 검색 연결 성공 · 디스코드 전송 없음")
-        return
+        return ids
     if not ok:
         print("::warning::XFlux 일부 조회 실패 · 기존 수집 경로와 최근 결과를 사용합니다.")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as fh:
             print("ids=" + json.dumps(ids, separators=(",", ":")), file=fh)
-
-
-if __name__ == "__main__":
-    main()
