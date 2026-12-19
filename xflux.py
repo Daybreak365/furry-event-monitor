@@ -118,9 +118,15 @@ def poll(key, schedule, *, probe=False, path=CACHE):
     health = []
     for index, source in enumerate(sources):
         if index == 3:
-            # Free: 3 calls per 60 seconds, only one search per polling run.
+            # Free: 3 calls per 60 seconds, including at most one search.
             time.sleep(61)
         ids, status = request(key, source)
+        if source in SEARCHES and status in ("HTTP 500", "HTTP 502", "HTTP 504"):
+            # A failed search still counts against the per-minute cap. Never retry
+            # an exhausted budget, authentication failure, or daily service cap.
+            print(f"[XFlux] {source} · {status} · 61초 후 한 번만 재시도", flush=True)
+            time.sleep(61)
+            ids, status = request(key, source)
         size = f" · 원문 ID {len(ids)}건" if ids is not None else ""
         print(f"[XFlux] {source} · {status}{size}", flush=True)
         health.append(ids is not None)
@@ -135,7 +141,7 @@ def poll(key, schedule, *, probe=False, path=CACHE):
     return combined(batches), all(health)
 
 
-def main():
+def main(check=None):
     key = os.environ.get("XFLUX_API_KEY", "").strip()
     probe = os.environ.get("XFLUX_PROBE") == "true"
     schedule = os.environ.get("XFLUX_SCHEDULE", "")
@@ -146,10 +152,12 @@ def main():
         return None
     ids, ok = poll(key, schedule, probe=probe)
     if probe:
+        if check and ids:
+            check(ids)
         if not ok:
             raise SystemExit("XFlux 연결 테스트 실패 · 위의 상태를 확인하세요.")
         print("[XFlux] 계정 조회 및 키워드 검색 연결 성공 · 디스코드 전송 없음")
-        return ids
+        return
     if not ok:
         print("::warning::XFlux 일부 조회 실패 · 기존 수집 경로와 최근 결과를 사용합니다.")
     if output := os.environ.get("GITHUB_OUTPUT"):

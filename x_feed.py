@@ -130,6 +130,4 @@ def verify(ids, today):
 
 
 if __name__ == "__main__":
-    sample = xflux.main()
-    if sample is not None:
-        verify(sample, datetime.now(timezone(timedelta(hours=9))).date())
+    xflux.main(check=lambda ids: verify(ids, datetime.now(timezone(timedelta(hours=9))).date()))

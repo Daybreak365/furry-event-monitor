@@ -131,3 +131,24 @@ class XFluxTests(unittest.TestCase):
         self.assertIn("::warning::", self.log.getvalue())
         for value in (KEY, "private test phrase"):
             self.assertNotIn(value, self.log.getvalue() + report)
+
+    def test_transient_search_error_waits_one_window_and_retries_only_search(self):
+        os.environ.update(XFLUX_API_KEY=KEY, XFLUX_PROBE="true")
+        good = self.get.return_value
+        self.get.side_effect = [good, response({"error": KEY}, 500), good]
+        check = MagicMock()
+        xflux.main(check)
+        check.assert_called_once_with({"howlsoup": [POST], "kr": [POST]})
+        self.sleep.assert_called_once_with(61)
+        self.assertEqual(self.get.call_count, 3)
+        self.assertEqual(self.get.call_args_list[1], self.get.call_args_list[2])
+        self.assertNotIn(KEY, self.log.getvalue())
+
+    def test_failed_search_still_checks_available_timeline_and_reports_failure(self):
+        os.environ.update(XFLUX_API_KEY=KEY, XFLUX_PROBE="true")
+        self.get.side_effect = [self.get.return_value, response({}, 500), response({}, 502)]
+        check = MagicMock()
+        with self.assertRaises(SystemExit):
+            xflux.main(check)
+        self.sleep.assert_called_once_with(61)
+        check.assert_called_once_with({"howlsoup": [POST]})
