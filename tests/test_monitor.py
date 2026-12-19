@@ -312,9 +312,49 @@ class MonitorTest(unittest.TestCase):
         event = {**self.item, "notice": note, "source_url": url}
         count = monitor.send_discord_card("https://example.invalid", {}, event, b"abc",
                                           originals=[("poster", b"jpeg")], verify=True)
-        sent = self.discord.call_args.kwargs
         self.assertEqual(count, 1)
-        self.assertEqual(sent["files"]["files[1]"][0], "official_1.jpeg")
+        sent, media = [call.kwargs for call in self.discord.call_args_list]
+        self.assertEqual(sent["files"], {"files[0]": ("ticket_sample.png", b"abc", "image/png")})
+        self.assertEqual(media["files"], {"files[0]": ("official_1.jpeg", b"jpeg", "image/jpeg")})
+        self.assertEqual(json.loads(media["data"]["payload_json"])["flags"], 4096)
         content = json.loads(sent["data"]["payload_json"])["content"]
         self.assertLessEqual(len(content), 1950)
         self.assertTrue(content.endswith(url + ">)"))
+
+    def test_multiple_originals_retry_only_the_silent_gallery(self):
+        limited = requests.Response()
+        limited.status_code = 429
+        limited._content = b'{"retry_after": 2}'
+        self.discord.side_effect = [self.discord.return_value, limited, self.discord.return_value]
+        originals = [("a", b"jpeg"), ("b", b"\x89PNGdata"), ("c", b"RIFFdata")]
+        count = monitor.send_discord_card("https://example.invalid", {}, self.item, b"card",
+                                          originals=originals, verify=True)
+        self.assertEqual(count, 3)
+        ticket, gallery, retry = [call.kwargs for call in self.discord.call_args_list]
+        self.assertEqual(ticket["files"], {"files[0]": ("ticket_sample.png", b"card", "image/png")})
+        self.assertEqual(gallery["files"], {
+            "files[0]": ("official_1.jpeg", b"jpeg", "image/jpeg"),
+            "files[1]": ("official_2.png", b"\x89PNGdata", "image/png"),
+            "files[2]": ("official_3.webp", b"RIFFdata", "image/webp"),
+        })
+        self.assertEqual(gallery["params"], {"wait": "true"})
+        self.assertEqual(json.loads(gallery["data"]["payload_json"])["flags"], 4096)
+        self.assertEqual(retry["files"], gallery["files"])
+        self.assertEqual(retry["data"], gallery["data"])
+
+    def test_missing_original_confirmation_does_not_resend_the_ticket(self):
+        self.discord.return_value.json.side_effect = [
+            {"id": "1", "attachments": [{"filename": "ticket_sample.png", "size": 4}]},
+            {"id": "2", "attachments": []},
+        ]
+        count = monitor.send_discord_card("https://example.invalid", {}, self.item, b"card",
+                                          originals=[("a", b"jpeg")], verify=True)
+        self.assertEqual(count, 0)
+        self.assertEqual(self.discord.call_count, 2)
+
+    def test_unconfirmed_ticket_stops_before_originals(self):
+        self.discord.return_value.json.side_effect = [{"id": "1", "attachments": []}]
+        with self.assertRaises(RuntimeError):
+            monitor.send_discord_card("https://example.invalid", {}, self.item, b"card",
+                                      originals=[("a", b"jpeg")], verify=True)
+        self.discord.assert_called_once()

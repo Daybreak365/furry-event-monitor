@@ -24,6 +24,7 @@ STATE_FILE = Path("state.json")
 KST = timezone(timedelta(hours=9))
 MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 CARD_THEME = os.environ.get("CARD_THEME", "dark").strip().lower()
+SUPPRESS_NOTIFICATIONS = 1 << 12  # Discord message flag for the image-only follow-up.
 
 TASKS = [
     {"key": "kr_furry", "label": "국내 퍼리 행사"},
@@ -269,7 +270,10 @@ def deliver(client, key, webhook, task, item, *, verify=False):
             print(f"[{key}] 상품 사진 구분 실패 ({type(exc).__name__}) · 원본만 첨부")
     png = render_ticket_stub_card(task, item, crops=crops)
     count = send_discord_card(webhook, task, item, png, originals=originals, verify=verify)
-    status = f"메시지 및 카드 첨부 확인 · 공식 이미지 {count}장 · 상품 사진 {sum(map(bool, crops))}개"
+    media = f"공식 이미지 {count}장 별도 전송" if count else "공식 이미지 없음"
+    if count < len(originals):
+        media = "공식 이미지 별도 전송 확인 실패"
+    status = f"카드 단독 전송 확인 · {media} · 상품 사진 {sum(map(bool, crops))}개"
     print(f"[{key}] {status}")
     return status
 
@@ -309,16 +313,30 @@ def send_discord_card(webhook_url: str, task: dict, item: dict, png_bytes: bytes
     room = 1950 - len(footer)
     if len(body) > room:
         body = body[:room - 1].rstrip("\\") + "…"
-    payload = {"username": "행사 공지 알리미", "content": body + footer,
-               "allowed_mentions": {"parse": []}}
+    common = {"username": "행사 공지 알리미", "allowed_mentions": {"parse": []}}
     filename = f"ticket_{item.get('_fingerprint', 'sample')}.png"
-    files = {"files[0]": (filename, png_bytes, "image/png")}
-    for i, (_, raw) in enumerate(originals, start=1):
-        mime = goods.mime_type(raw)
-        ext = mime.split("/")[-1]
-        files[f"files[{i}]"] = (f"official_{i}.{ext}", raw, mime)
+    # Multiple attachments tile the wide card into a cropped gallery on mobile.
+    _post_discord(webhook_url, {**common, "content": body + footer},
+                  {"files[0]": (filename, png_bytes, "image/png")}, verify=verify)
+    if not originals:
+        return 0
     try:
-        # Retry only explicit non-delivery (rate limit or an oversized upload).
+        files = {}
+        for i, (_, raw) in enumerate(originals):
+            mime = goods.mime_type(raw)
+            ext = mime.split("/")[-1]
+            files[f"files[{i}]"] = (f"official_{i + 1}.{ext}", raw, mime)
+        _post_discord(webhook_url, {**common, "flags": SUPPRESS_NOTIFICATIONS}, files, verify=verify)
+        return len(files)
+    except Exception as exc:
+        # The main card already arrived. Don't replay it when only the gallery failed.
+        print(f"공식 이미지 전송 확인 실패 ({type(exc).__name__}) · 카드와 원문 링크 유지")
+        return 0
+
+
+def _post_discord(webhook_url, payload, files, *, verify):
+    try:
+        # A rate limit applies only to this message, never replay the previous one.
         for attempt in range(3):
             resp = requests.post(webhook_url, params={"wait": "true"},
                                  data={"payload_json": json.dumps(payload, ensure_ascii=False)},
@@ -326,16 +344,13 @@ def send_discord_card(webhook_url: str, task: dict, item: dict, png_bytes: bytes
             if resp.status_code == 429 and attempt < 2:
                 time.sleep(min(15, max(1, float(resp.json().get("retry_after", 2)))))
                 continue
-            if resp.status_code == 413 and len(files) > 1 and attempt < 2:
-                files = {"files[0]": files["files[0]"]}
-                continue
             resp.raise_for_status()
             if verify:
                 message = resp.json()
                 received = {a.get("filename") for a in message.get("attachments", []) if a.get("size", 0) > 0}
                 if not message.get("id") or not all(f[0] in received for f in files.values()):
                     raise RuntimeError("디스코드 첨부를 확인할 수 없습니다.")
-            return len(files) - 1
+            return
     except requests.RequestException as exc:
         status = exc.response.status_code if exc.response is not None else type(exc).__name__
         raise RuntimeError(f"Discord 웹훅 요청 실패 ({status})") from None
