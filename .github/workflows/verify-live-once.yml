@@ -1,0 +1,18 @@
+name: Verify live collection once
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-live-once.yml']
+permissions: {}
+jobs:
+  preview:
+    if: github.repository_id == '1502429080' && github.event.before == '3a891c61d4e4cae591d17a0e2171fe94ab5c093f' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Start only the non-persisting preview on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run monitor.yml --repo Daybreak365/furry-event-monitor --ref main -f send_preview=true
