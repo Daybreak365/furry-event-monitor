@@ -22,6 +22,7 @@ import notice_media
 import ticket_card
 import official_pages
 import post_sources
+import x_feed
 import x_mirror
 
 STATE_FILE = Path("state.json")
@@ -159,21 +160,29 @@ def read_ticket_image(client, event, post, photos):
 def scan(client: genai.Client, now: datetime, watch=()):
     """Use the same evidence, filters and failure handling in every live mode."""
     ticket_image_budget = 1
+    try:
+        feed, hints = x_feed.read(os.getenv("XFLUX_IDS", ""), now.date())
+    except Exception as exc:
+        print(f"[XFlux] 원문 확인 실패 ({type(exc).__name__}) · 기존 경로로 수집")
+        feed, hints = {}, {}
     for key, (label, _) in events.TARGETS.items():
         task = TASKS[1 if key == "kemoket" else 0]
         pages = official_pages.fetch_pages(key)
         listed = official_pages.listed_event(key, pages)
         ticket, posts = post_sources.organizer_sources(key, pages, now.date())
+        if key in feed:
+            posts = list({p["id"]: p for p in posts + feed[key]}.values())
         evidence = post_sources.evidence(pages, ticket, posts)
         metadata = None
         problems = []
         records = []
         candidates = []
         try:
-            data, metadata = search_json(client, events.prompt_for(key, now, evidence, watch))
+            prompt = events.prompt_for(key, now, evidence, watch)
+            data, metadata = search_json(client, x_feed.add_hints(prompt, hints.get(key)))
             if not isinstance(data.get("events"), list):
                 raise ValueError("행사 목록 형식 오류")
-            records = data["events"]
+            records = x_feed.official_records(key, data["events"])
             if key == "other":
                 records, candidates = discovery.split(records, data.get("candidates"), metadata, now.date(), pages)
         except Exception as exc:

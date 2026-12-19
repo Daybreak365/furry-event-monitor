@@ -9,6 +9,8 @@ from urllib.parse import unquote, urljoin, urlsplit
 import requests
 from PIL import Image, ImageOps
 
+from xflux import HANDLES as _HANDLES
+
 _SITES = {
     "howlsoup": {"howlsoup.creatorlink.net", "suwonmesse.com", "www.suwonmesse.com"},
     "furryjoa": {"www.furryjoa.com", "furryjoa.com"},
@@ -17,8 +19,6 @@ _SITES = {
     "kemoket": {"skypalette.jp", "www.skypalette.jp"},
 }
 _X = {"x.com", "www.x.com", "twitter.com", "www.twitter.com"}
-_HANDLES = {"howlsoup": "howlsoup", "furryjoa": "furryjoa", "furraid": "furraid_kr",
-            "furst": "furstclass_kr", "kemoket": "kemoket"}
 _CDN = {
     "furryjoa": {"www.funzinnu.com", "funzinnu.com"},
     "howlsoup": {"d70o0vfgysr3u.cloudfront.net", "cdn.messeesang.com", "cdn.creatorlink.net",

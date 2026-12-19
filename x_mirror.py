@@ -49,7 +49,7 @@ def _photos(post):
     return photos[:4]
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=256)
 def _fetch(post_id):
     # Only a validated numeric ID is interpolated. No redirects or caller-supplied hosts.
     response = notice_media._read(f"https://api.fxtwitter.com/2/status/{post_id}",
@@ -82,6 +82,14 @@ def _fetch(post_id):
                 "text": text.strip()[:25000], "images": photos, "published_iso": _published(post)}
     except (ValueError, OverflowError, OSError, RecursionError):
         return None
+
+
+def read_id(post_id):
+    """Resolve a search hit using the canonical URL and author returned by the mirror."""
+    if isinstance(post_id, str) and re.fullmatch(r"[1-9][0-9]{15,19}", post_id):
+        post = _fetch(post_id)
+        if post:
+            return {**post, "images": post["images"].copy()}
 
 
 def read_post(url):

@@ -4,3 +4,4 @@ __pycache__/
 samples/
 gha-creds-*.json
 .venv/
+.xflux-ids.json

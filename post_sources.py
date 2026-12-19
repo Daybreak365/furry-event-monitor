@@ -56,7 +56,12 @@ def apply_ticket(records, listed, ticket):
         source = row.get("source_url")
         if not notice_media.is_official("howlsoup", source) or not x_mirror.parse_post(source):
             continue
-        if source != ticket["source_url"] and (post := x_mirror.read_post(source)):
+        # Opening reminder, actual sale and repost all refer to the original terms.
+        # The sale tweet itself has a typo in the year of the closing date.
+        if x_mirror.parse_post(source)[1] in {"2133887145727373319", "2133940362322559039",
+                                             "2134129626272461037"}:
+            continue
+        if x_mirror.parse_post(source) != x_mirror.parse_post(ticket["source_url"]) and (post := x_mirror.read_post(source)):
             if post["published_iso"] > ticket["sale_notice"] and (
                     row.get("sale_notice") == post["published_iso"] or
                     row.get("schedule_notice") == post["published_iso"]):
