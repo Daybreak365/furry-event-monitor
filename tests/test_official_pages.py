@@ -54,6 +54,10 @@ class ListingTest(unittest.TestCase):
 
 
 class FetchTest(unittest.TestCase):
+    def setUp(self):
+        pages.read_html.cache_clear()
+        self.addCleanup(pages.read_html.cache_clear)
+
     @patch("official_pages.requests.get")
     def test_omits_hidden_text_and_bounds_prompt(self, get):
         response = get.return_value.__enter__.return_value
@@ -78,6 +82,7 @@ class FetchTest(unittest.TestCase):
         response.headers = {"Content-Type": "text/html"}
         for code, body in [(302, JOA.encode()), (200, b"<script>" + JOA.encode() + b"</script>"),
                            (200, b"x" * (pages.MAX_BYTES + 1))]:
+            pages.read_html.cache_clear()
             response.status_code = code
             response.iter_content.return_value = [body]
             self.assertEqual(pages.fetch_pages("furryjoa"), {})

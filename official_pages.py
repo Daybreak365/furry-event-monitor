@@ -2,6 +2,7 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import lru_cache
 from html.parser import HTMLParser
 from unicodedata import normalize
 
@@ -27,11 +28,16 @@ class _Text(HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts = []
+        self.images = []
         self.depth = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in self.ignore:
             self.depth += 1
+        if tag == "img" and not self.depth:
+            attributes = dict(attrs)
+            if attributes.get("src"):
+                self.images.append((attributes.get("alt") or "", attributes["src"]))
 
     def handle_endtag(self, tag):
         if tag in self.ignore:
@@ -42,7 +48,11 @@ class _Text(HTMLParser):
             self.parts.append(data)
 
 
-def _read(url: str) -> str:
+@lru_cache(maxsize=12)
+def read_html(url: str) -> str:
+    """Reuse the same official document for the search and the poster within a run."""
+    if not any(url in urls for urls in SOURCES.values()):
+        return ""
     try:
         with requests.get(url, stream=True, timeout=(8, 10), allow_redirects=False) as resp:
             mime = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
@@ -53,14 +63,25 @@ def _read(url: str) -> str:
                 body.extend(chunk)
                 if len(body) > MAX_BYTES:
                     return ""
+        return body.decode("utf-8-sig")
+    except (requests.RequestException, ValueError):
+        return ""
+
+
+def page_content(url: str) -> tuple[str, list[tuple[str, str]]]:
+    try:
         parser = _Text()
-        parser.feed(body.decode("utf-8-sig"))
+        parser.feed(read_html(url))
         parser.close()
         text = " ".join(" ".join(parser.parts).split())
-        return text[:MAX_CHARS] if len(text) >= 30 else ""
-    except (requests.RequestException, ValueError, AssertionError):
+        return (text[:MAX_CHARS] if len(text) >= 30 else ""), parser.images
+    except (ValueError, AssertionError):
         # An unavailable or malformed page must not prevent the usual search.
-        return ""
+        return "", []
+
+
+def _read(url: str) -> str:
+    return page_content(url)[0]
 
 
 def fetch_pages(key: str) -> dict[str, str]:

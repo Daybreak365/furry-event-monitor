@@ -1,20 +1,23 @@
 import argparse
 import hashlib
-import io
 import json
 import os
 import re
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import requests
 from google import genai
 from google.genai import types
-from PIL import Image, ImageDraw, ImageFont
 
+import announcements
 import events
+import goods
+import kr_source
+import notice_media
+import ticket_card
 import official_pages
 
 STATE_FILE = Path("state.json")
@@ -23,52 +26,9 @@ MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 CARD_THEME = os.environ.get("CARD_THEME", "dark").strip().lower()
 
 TASKS = [
-    {
-        "key": "kr_furry",
-        "label": "국내 퍼리 행사",
-        "accent": "#38BDF8",
-        "accent_soft_dark": "#0C4A6E",
-        "accent_text_dark": "#BAE6FD",
-        "accent_soft_light": "#E0F2FE",
-        "accent_text_light": "#0369A1",
-    },
-    {
-        "key": "kemoket",
-        "label": "케모켓 (けもケット)",
-        "accent": "#F59E0B",
-        "accent_soft_dark": "#78350F",
-        "accent_text_dark": "#FDE68A",
-        "accent_soft_light": "#FEF3C7",
-        "accent_text_light": "#B45309",
-    },
+    {"key": "kr_furry", "label": "국내 퍼리 행사"},
+    {"key": "kemoket", "label": "케모켓 (けもケット)"},
 ]
-
-THEMES = {
-    "dark": {
-        "main_bg": "#0F172A",
-        "stub_bg": "#162033",
-        "box_bg": "#1E293B",
-        "stub_box_bg": "#0F172A",
-        "border": "#334155",
-        "perf_line": "#475569",
-        "text_primary": "#F8FAFC",
-        "text_secondary": "#CBD5E1",
-        "text_muted": "#94A3B8",
-        "barcode": "#334155",
-    },
-    "light": {
-        "main_bg": "#FFFFFF",
-        "stub_bg": "#F8FAFC",
-        "box_bg": "#F1F5F9",
-        "stub_box_bg": "#FFFFFF",
-        "border": "#CBD5E1",
-        "perf_line": "#94A3B8",
-        "text_primary": "#0F172A",
-        "text_secondary": "#334155",
-        "text_muted": "#64748B",
-        "barcode": "#CBD5E1",
-    },
-}
 
 
 def vertex_client() -> genai.Client:
@@ -123,566 +83,8 @@ def is_valid_url(url: str) -> bool:
     return isinstance(url, str) and bool(events.clean_url(url))
 
 
-def parse_iso_date(raw: str) -> date | None:
-    if not raw or not isinstance(raw, str):
-        return None
-    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", raw.strip())
-    if not m:
-        return None
-    try:
-        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    except ValueError:
-        return None
-
-
-def compute_dday_badge(item: dict) -> str:
-    today = datetime.now(KST).date()
-
-    t_date = parse_iso_date(item.get("ticket_start_iso", ""))
-    if t_date:
-        delta = (t_date - today).days
-        if delta > 0:
-            return f"예매 D-{delta}"
-        if delta == 0:
-            return "오늘 예매 오픈"
-
-    e_date = parse_iso_date(item.get("event_date_iso", ""))
-    if e_date:
-        delta = (e_date - today).days
-        if delta > 0:
-            return f"개최 D-{delta}"
-        if delta == 0:
-            return "오늘 개최"
-
-    return "새 공지"
-
-
-def load_cjk_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    candidates = (
-        [
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSansKR-Bold.ttf",
-            "C:/Windows/Fonts/malgunbd.ttf",
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        ]
-        if bold
-        else [
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
-            "C:/Windows/Fonts/malgun.ttf",
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        ]
-    )
-
-    linux_font_dir = Path("/usr/share/fonts")
-    if linux_font_dir.exists():
-        pattern = "*NotoSansCJK*Bold*.ttc" if bold else "*NotoSansCJK*Regular*.ttc"
-        candidates.extend(str(p) for p in linux_font_dir.rglob(pattern))
-
-    for path in candidates:
-        if not Path(path).exists():
-            continue
-        if path.endswith(".ttc"):
-            # Noto Sans CJK TTC: index 1은 한국어(KR) 글리프 우선, 실패 시 0 폴백
-            for idx in (1, 0):
-                try:
-                    return ImageFont.truetype(path, size=size, index=idx)
-                except OSError:
-                    continue
-        else:
-            try:
-                return ImageFont.truetype(path, size=size)
-            except OSError:
-                continue
-
-    raise RuntimeError(
-        "CJK 폰트를 찾을 수 없습니다. Ubuntu에서는 'fonts-noto-cjk' 패키지를 설치해 주세요."
-    )
-
-
-def wrap_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    max_width: float,
-    max_lines: int | None = None,
-) -> list[str]:
-    clean = str(text or "").replace("\r\n", "\n").strip()
-    if not clean:
-        return ["미공개"]
-
-    lines: list[str] = []
-    for para in clean.split("\n"):
-        para = para.strip()
-        if not para:
-            if lines and lines[-1] != "":
-                lines.append("")
-            continue
-
-        words = para.split(" ")
-        current = ""
-        for word in words:
-            candidate = f"{current} {word}".strip() if current else word
-            if draw.textlength(candidate, font=font) <= max_width:
-                current = candidate
-                continue
-
-            if current:
-                lines.append(current)
-                current = ""
-
-            if draw.textlength(word, font=font) <= max_width:
-                current = word
-            else:
-                chunk = ""
-                for ch in word:
-                    if draw.textlength(chunk + ch, font=font) <= max_width:
-                        chunk += ch
-                    else:
-                        if chunk:
-                            lines.append(chunk)
-                        chunk = ch
-                current = chunk
-
-        if current:
-            lines.append(current)
-
-    while lines and lines[-1] == "":
-        lines.pop()
-
-    if max_lines and len(lines) > max_lines:
-        lines = lines[:max_lines]
-        last = lines[-1]
-        while last and draw.textlength(last + "…", font=font) > max_width:
-            last = last[:-1]
-        lines[-1] = (last + "…") if last else "…"
-
-    return lines or ["미공개"]
-
-
-def draw_lines(
-    draw: ImageDraw.ImageDraw,
-    lines: list[str],
-    x: int,
-    y: int,
-    font: ImageFont.FreeTypeFont,
-    fill: str,
-    line_height: int,
-) -> None:
-    for i, line in enumerate(lines):
-        if line:
-            draw.text((x, y + i * line_height), line, font=font, fill=fill)
-
-
-def draw_pill(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    bg_color: str,
-    fg_color: str,
-    pad_x: int,
-    height: int,
-) -> int:
-    bb = draw.textbbox((0, 0), text, font=font)
-    tw = bb[2] - bb[0]
-    th = bb[3] - bb[1]
-    width = int(tw + pad_x * 2)
-    draw.rounded_rectangle([x, y, x + width, y + height], radius=height // 2, fill=bg_color)
-    draw.text(
-        (x + pad_x - bb[0], y + (height - th) // 2 - bb[1]),
-        text,
-        font=font,
-        fill=fg_color,
-    )
-    return width
-
-
-def render_ticket_stub_card(task: dict, item: dict, theme_name: str | None = None) -> bytes:
-    """안 A: 티켓 스텁형 카드 (2배 슈퍼샘플링으로 선명한 라운드·절취선 렌더링)."""
-    scale = 2
-    theme_key = theme_name or CARD_THEME
-    t = THEMES.get(theme_key, THEMES["dark"])
-    is_light = theme_key == "light"
-
-    accent = task["accent"]
-    badge_bg = task["accent_soft_light"] if is_light else task["accent_soft_dark"]
-    badge_fg = task["accent_text_light"] if is_light else task["accent_text_dark"]
-
-    # 1x 기준 치수
-    W = 1040
-    SPLIT_X = 684  # 좌측 메인 684px | 우측 티켓 스텁 356px
-    OUTER_PAD = 12  # 투명 외곽 여백
-    RADIUS = 24
-    NOTCH_R = 16
-    LEFT_STRIP_W = 12
-
-    L_X = OUTER_PAD + LEFT_STRIP_W + 32
-    L_W = SPLIT_X - L_X - 30
-    R_X = SPLIT_X + 28
-    R_W = (W - OUTER_PAD) - R_X - 28
-
-    # 2x 스케일 폰트 로드
-    f_badge = load_cjk_font(16 * scale, bold=True)
-    f_meta = load_cjk_font(15 * scale, bold=False)
-    f_event = load_cjk_font(20 * scale, bold=True)
-    f_title = load_cjk_font(30 * scale, bold=True)
-    f_label = load_cjk_font(14 * scale, bold=True)
-    f_venue = load_cjk_font(19 * scale, bold=True)
-    f_detail = load_cjk_font(18 * scale, bold=False)
-    f_footer = load_cjk_font(14 * scale, bold=False)
-    f_dday = load_cjk_font(20 * scale, bold=True)
-    f_stub_val = load_cjk_font(20 * scale, bold=True)
-    f_stub_price = load_cjk_font(19 * scale, bold=True)
-
-    measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-
-    event_name = str(item.get("event_name") or task["label"]).strip()
-    title = str(item.get("title") or "새 공지 확인").strip()
-    date_venue = str(item.get("event_date_venue") or "미공개").strip()
-    ticket_start = str(item.get("ticket_start") or "미공개").strip()
-    price = str(item.get("price") or "미공개").strip()
-    details = str(item.get("details") or "세부 내용은 공식 출처를 확인해 주세요.").strip()
-    dday_text = compute_dday_badge(item)
-
-    # 줄바꿈 사전 계산 (2x 좌표계)
-    event_lines = wrap_text(measure, event_name, f_event, L_W * scale, max_lines=2)
-    title_lines = wrap_text(measure, title, f_title, L_W * scale, max_lines=3)
-    venue_lines = wrap_text(measure, date_venue, f_venue, (L_W - 36) * scale, max_lines=2)
-    detail_lines = wrap_text(measure, details, f_detail, (L_W - 36) * scale, max_lines=7)
-
-    stub_inner_w = (R_W - 32) * scale
-    ticket_lines = wrap_text(measure, ticket_start, f_stub_val, stub_inner_w, max_lines=4)
-    price_lines = wrap_text(measure, price, f_stub_price, stub_inner_w, max_lines=4)
-
-    # 좌측 높이 계산 (1x 기준)
-    lh_event = 27
-    lh_title = 40
-    lh_venue = 27
-    lh_detail = 27
-
-    venue_box_h = 14 + 22 + len(venue_lines) * lh_venue + 14
-    detail_box_h = 14 + 22 + len(detail_lines) * lh_detail + 14
-
-    ly = OUTER_PAD + 28
-    y_l_header = ly
-    ly += 34 + 18
-    y_l_event = ly
-    ly += len(event_lines) * lh_event + 4
-    y_l_title = ly
-    ly += len(title_lines) * lh_title + 20
-    y_l_venue = ly
-    ly += venue_box_h + 14
-    y_l_detail = ly
-    ly += detail_box_h + 20
-    y_l_footer = ly
-    left_bottom = y_l_footer + 20 + 26
-
-    # 우측 스텁 높이 계산 (1x 기준)
-    lh_stub_val = 28
-    lh_stub_price = 26
-    ticket_box_h = 14 + 22 + len(ticket_lines) * lh_stub_val + 16
-    price_box_h = 14 + 22 + len(price_lines) * lh_stub_price + 16
-
-    ry = OUTER_PAD + 28
-    y_r_dday = ry
-    ry += 44 + 18
-    y_r_ticket = ry
-    ry += ticket_box_h + 14
-    y_r_price = ry
-    ry += price_box_h + 24
-    right_bottom = ry + 48 + 24  # 하단 장식 바코드 영역
-
-    H = max(left_bottom, right_bottom, 430) + OUTER_PAD
-
-    # 2x 캔버스 생성
-    S = scale
-    img = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
-    card_layer = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
-    cdraw = ImageDraw.Draw(card_layer)
-
-    card_box = [OUTER_PAD * S, OUTER_PAD * S, (W - OUTER_PAD) * S, (H - OUTER_PAD) * S]
-
-    # 티켓 본체 배경 (좌측 메인 + 우측 스텁)
-    cdraw.rectangle(card_box, fill=t["main_bg"])
-    cdraw.rectangle(
-        [SPLIT_X * S, OUTER_PAD * S, (W - OUTER_PAD) * S, (H - OUTER_PAD) * S],
-        fill=t["stub_bg"],
-    )
-
-    # 좌측 액센트 컬러 스트라이프 + 우측 상단 얇은 액센트 바
-    cdraw.rectangle(
-        [OUTER_PAD * S, OUTER_PAD * S, (OUTER_PAD + LEFT_STRIP_W) * S, (H - OUTER_PAD) * S],
-        fill=accent,
-    )
-    cdraw.rectangle(
-        [SPLIT_X * S, OUTER_PAD * S, (W - OUTER_PAD) * S, (OUTER_PAD + 6) * S],
-        fill=accent,
-    )
-
-    # 티켓 외곽 라운드 + 상하 반원 절취 홈(Notch) 마스크 생성
-    mask = Image.new("L", (W * S, H * S), 0)
-    mdraw = ImageDraw.Draw(mask)
-    mdraw.rounded_rectangle(card_box, radius=RADIUS * S, fill=255)
-    # 상단 절취 홈
-    mdraw.ellipse(
-        [
-            (SPLIT_X - NOTCH_R) * S,
-            (OUTER_PAD - NOTCH_R) * S,
-            (SPLIT_X + NOTCH_R) * S,
-            (OUTER_PAD + NOTCH_R) * S,
-        ],
-        fill=0,
-    )
-    # 하단 절취 홈
-    mdraw.ellipse(
-        [
-            (SPLIT_X - NOTCH_R) * S,
-            (H - OUTER_PAD - NOTCH_R) * S,
-            (SPLIT_X + NOTCH_R) * S,
-            (H - OUTER_PAD + NOTCH_R) * S,
-        ],
-        fill=0,
-    )
-
-    img.paste(card_layer, (0, 0), mask)
-    draw = ImageDraw.Draw(img)
-
-    # 외곽 테두리선 (반원 홈은 깔끔히 덮이도록 먼저 그린 뒤 재마스킹 없이 외곽선만 살짝 강조)
-    border_layer = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
-    bdraw = ImageDraw.Draw(border_layer)
-    bdraw.rounded_rectangle(
-        card_box,
-        radius=RADIUS * S,
-        outline=t["border"],
-        width=2 * S,
-    )
-    # 반원 홈 테두리
-    bdraw.ellipse(
-        [
-            (SPLIT_X - NOTCH_R) * S,
-            (OUTER_PAD - NOTCH_R) * S,
-            (SPLIT_X + NOTCH_R) * S,
-            (OUTER_PAD + NOTCH_R) * S,
-        ],
-        outline=t["border"],
-        width=2 * S,
-    )
-    bdraw.ellipse(
-        [
-            (SPLIT_X - NOTCH_R) * S,
-            (H - OUTER_PAD - NOTCH_R) * S,
-            (SPLIT_X + NOTCH_R) * S,
-            (H - OUTER_PAD + NOTCH_R) * S,
-        ],
-        outline=t["border"],
-        width=2 * S,
-    )
-    img.paste(border_layer, (0, 0), mask)
-    draw = ImageDraw.Draw(img)
-
-    # 세로 절취선 (점선)
-    dash_y = (OUTER_PAD + NOTCH_R + 10) * S
-    dash_end = (H - OUTER_PAD - NOTCH_R - 10) * S
-    dash_len = 8 * S
-    gap_len = 8 * S
-    while dash_y < dash_end:
-        seg_end = min(dash_y + dash_len, dash_end)
-        draw.line(
-            [(SPLIT_X * S, dash_y), (SPLIT_X * S, seg_end)],
-            fill=t["perf_line"],
-            width=2 * S,
-        )
-        dash_y += dash_len + gap_len
-
-    # ==================== 좌측 메인 영역 ====================
-    # 1. 카테고리 배지 + 확인 일시
-    draw_pill(
-        draw,
-        x=L_X * S,
-        y=y_l_header * S,
-        text=task["label"],
-        font=f_badge,
-        bg_color=badge_bg,
-        fg_color=badge_fg,
-        pad_x=14 * S,
-        height=32 * S,
-    )
-
-    now_label = datetime.now(KST).strftime("%Y.%m.%d %H:%M KST")
-    nb = draw.textbbox((0, 0), now_label, font=f_meta)
-    draw.text(
-        (
-            (L_X + L_W) * S - (nb[2] - nb[0]),
-            y_l_header * S + (32 * S - (nb[3] - nb[1])) // 2 - nb[1],
-        ),
-        now_label,
-        font=f_meta,
-        fill=t["text_muted"],
-    )
-
-    # 2. 행사명 & 공지 제목
-    draw_lines(draw, event_lines, L_X * S, y_l_event * S, f_event, accent, lh_event * S)
-    draw_lines(draw, title_lines, L_X * S, y_l_title * S, f_title, t["text_primary"], lh_title * S)
-
-    # 3. 개최일 / 장소 박스
-    draw.rounded_rectangle(
-        [L_X * S, y_l_venue * S, (L_X + L_W) * S, (y_l_venue + venue_box_h) * S],
-        radius=12 * S,
-        fill=t["box_bg"],
-        outline=t["border"],
-        width=1 * S,
-    )
-    draw.text(
-        ((L_X + 18) * S, (y_l_venue + 12) * S),
-        "개최일 · 장소",
-        font=f_label,
-        fill=t["text_muted"],
-    )
-    draw_lines(
-        draw,
-        venue_lines,
-        (L_X + 18) * S,
-        (y_l_venue + 34) * S,
-        f_venue,
-        t["text_primary"],
-        lh_venue * S,
-    )
-
-    # 4. 주요 안내 박스
-    draw.rounded_rectangle(
-        [L_X * S, y_l_detail * S, (L_X + L_W) * S, (y_l_detail + detail_box_h) * S],
-        radius=12 * S,
-        fill=t["box_bg"],
-        outline=t["border"],
-        width=1 * S,
-    )
-    draw.text(
-        ((L_X + 18) * S, (y_l_detail + 12) * S),
-        "주요 안내",
-        font=f_label,
-        fill=t["text_muted"],
-    )
-    draw_lines(
-        draw,
-        detail_lines,
-        (L_X + 18) * S,
-        (y_l_detail + 34) * S,
-        f_detail,
-        t["text_secondary"],
-        lh_detail * S,
-    )
-
-    # 5. 좌측 푸터 (하단 정렬)
-    footer_y = (H - OUTER_PAD - 34) * S
-    draw.text(
-        (L_X * S, footer_y),
-        "예매·공식 출처 링크는 메시지 상단에서 바로 열 수 있습니다.",
-        font=f_footer,
-        fill=t["text_muted"],
-    )
-
-    # ==================== 우측 티켓 스텁 영역 ====================
-    # 1. D-Day 강조 배지 (전체 폭)
-    dday_h = 44 * S
-    draw.rounded_rectangle(
-        [R_X * S, y_r_dday * S, (R_X + R_W) * S, y_r_dday * S + dday_h],
-        radius=12 * S,
-        fill=accent,
-    )
-    db = draw.textbbox((0, 0), dday_text, font=f_dday)
-    draw.text(
-        (
-            R_X * S + (R_W * S - (db[2] - db[0])) // 2 - db[0],
-            y_r_dday * S + (dday_h - (db[3] - db[1])) // 2 - db[1],
-        ),
-        dday_text,
-        font=f_dday,
-        fill="#0F172A",
-    )
-
-    # 2. 티켓 판매 시작 박스 (스텁 핵심 1)
-    draw.rounded_rectangle(
-        [R_X * S, y_r_ticket * S, (R_X + R_W) * S, (y_r_ticket + ticket_box_h) * S],
-        radius=12 * S,
-        fill=t["stub_box_bg"],
-        outline=accent,
-        width=2 * S,
-    )
-    draw.text(
-        ((R_X + 16) * S, (y_r_ticket + 12) * S),
-        "티켓 판매 시작 (KST/JST)",
-        font=f_label,
-        fill=accent,
-    )
-    draw_lines(
-        draw,
-        ticket_lines,
-        (R_X + 16) * S,
-        (y_r_ticket + 36) * S,
-        f_stub_val,
-        t["text_primary"],
-        lh_stub_val * S,
-    )
-
-    # 3. 가격 박스 (스텁 핵심 2)
-    draw.rounded_rectangle(
-        [R_X * S, y_r_price * S, (R_X + R_W) * S, (y_r_price + price_box_h) * S],
-        radius=12 * S,
-        fill=t["stub_box_bg"],
-        outline=t["border"],
-        width=1 * S,
-    )
-    draw.text(
-        ((R_X + 16) * S, (y_r_price + 12) * S),
-        "티켓 가격",
-        font=f_label,
-        fill=t["text_muted"],
-    )
-    draw_lines(
-        draw,
-        price_lines,
-        (R_X + 16) * S,
-        (y_r_price + 36) * S,
-        f_stub_price,
-        t["text_primary"],
-        lh_stub_price * S,
-    )
-
-    # 4. 우측 하단 장식 바코드 & 모델명 (티켓 느낌 완성)
-    bar_bottom = (H - OUTER_PAD - 24) * S
-    bar_top = bar_bottom - 26 * S
-    bar_pattern = [3, 1, 2, 1, 4, 2, 1, 3, 1, 2, 1, 1, 3, 2, 1, 4, 1, 2, 3, 1, 2, 1, 3, 1]
-    bx = R_X * S
-    max_bx = (R_X + R_W) * S - 105 * S
-    for i, w_unit in enumerate(bar_pattern * 3):
-        bw = w_unit * 2 * S
-        if bx + bw > max_bx:
-            break
-        if i % 2 == 0:
-            draw.rectangle([bx, bar_top, bx + bw, bar_bottom], fill=t["barcode"])
-        bx += bw + 2 * S
-
-    tag_text = "EVENT PASS"
-    tb = draw.textbbox((0, 0), tag_text, font=f_footer)
-    draw.text(
-        (
-            (R_X + R_W) * S - (tb[2] - tb[0]),
-            bar_top + ((bar_bottom - bar_top) - (tb[3] - tb[1])) // 2 - tb[1],
-        ),
-        tag_text,
-        font=f_footer,
-        fill=t["text_muted"],
-    )
-
-    # 2x -> 1x 고품질 안티앨리어싱 다운스케일
-    final_img = img.resize((W, H), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    final_img.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
+def render_ticket_stub_card(task, item, theme_name=None, crops=()):
+    return ticket_card.render(task, item, theme_name or CARD_THEME, crops)
 
 
 def search_json(client: genai.Client, prompt: str) -> tuple[dict, types.GroundingMetadata]:
@@ -749,6 +151,8 @@ def scan(client: genai.Client, now: datetime):
             problems.append(f"조회 실패 ({code or 'Vertex AI'} · {detail})")
         items, issues = events.inventory(key, records, listed, now.date())
         problems.extend(issues)
+        for item in items:
+            announcements.attach(key, item, now.date())
         if key in official_pages.SOURCES and not pages:
             print(f"[{key}] 공식 페이지 직접 조회 불가 · 검색 결과만 사용")
         print(f"[{key}] {label} · 공식 페이지 {len(pages)}개 · 유효 행사 {len(items)}건")
@@ -757,13 +161,13 @@ def scan(client: genai.Client, now: datetime):
         yield key, task, items, metadata, pages, problems
 
 
-def collect_events(client: genai.Client, preview_webhook: str = "") -> None:
+def collect_events(client: genai.Client, preview_webhook: str = "", *, merch_demo=False) -> None:
     """Inventory public information independently of notification history."""
     now = datetime.now(KST)
     mode = "디스코드 테스트 전송 · 이력 변경 없음" if preview_webhook else "디스코드 전송 및 이력 변경 없음"
     lines = ["# 행사 정보 수집 테스트", "", f"{now:%Y-%m-%d %H:%M} KST · {mode}", ""]
     failed = False
-    previews = []
+    entries = []
     for key, task, items, metadata, pages, problems in scan(client, now):
         label = events.TARGETS[key][0]
         lines.extend([f"## {label}", ""])
@@ -787,8 +191,14 @@ def collect_events(client: genai.Client, preview_webhook: str = "") -> None:
                 cells.append(summary_link("출처", event.get("source_url")))
                 cells.append(summary_link("예매", event.get("booking_url")))
                 lines.append("| " + " | ".join(cells) + " |")
-            if key in ("howlsoup", "furryjoa", "kemoket"):
-                previews.append((task, min(items, key=lambda e: e["event_date_iso"])))
+            lines.append("")
+            entries.extend((key, task, item) for item in items)
+            for event in items:
+                for note in event["notices"]:
+                    kind = announcements.KINDS[note["kind"]]
+                    lines.append(f"- {summary_text(event['event_name'])} · {kind} · "
+                                 f"{summary_link(summary_text(note['title']), note['source_url'])}"
+                                 f" · {note['published_iso'] or '게시일 미확인'}")
             lines.append("")
         if queries:
             lines.extend(["검색어 · " + " / ".join(map(summary_text, queries[:10])), ""])
@@ -802,22 +212,24 @@ def collect_events(client: genai.Client, preview_webhook: str = "") -> None:
 
     if preview_webhook:
         lines.extend(["## 디스코드 테스트", ""])
+        previews = announcements.previews(entries)
+        if merch_demo and not any(p.get("notice", {}).get("kind") == "merch" for _, _, p in previews):
+            previews.append(("kemoket", TASKS[1], goods.archive_preview()))
         if not previews:
             lines.append("전송할 대상 행사 없음")
             failed = True
-        for idx, (task, item) in enumerate(previews):
+        for idx, (key, task, item) in enumerate(previews):
             if idx:
-                time.sleep(1)
-            preview = {**item, "title": "[테스트] 행사 수집 결과",
-                       "details": item.get("details") or "공식 페이지에서 확인한 행사 정보입니다. 예매 일정이 확인되면 별도로 안내합니다."}
+                time.sleep(1.2)
+            title = item.get("notice", {}).get("title") or "행사 수집 결과"
+            preview = {**item, "title": f"[테스트] {title}", "_preview": True,
+                       "details": item.get("details") or "일정과 참가 조건은 공식 안내를 확인하세요."}
             try:
-                png = render_ticket_stub_card(task, preview)
-                send_discord_card(preview_webhook, task, preview, png, verify=True)
-                status = "메시지 및 카드 첨부 확인"
+                status = deliver(client, key, preview_webhook, task, preview, verify=True)
             except Exception as exc:
                 failed = True
                 status = f"전송 확인 실패 ({type(exc).__name__})"
-            lines.extend([f"- {summary_text(item['event_name'])} · {status}", ""])
+            lines.extend([f"- {summary_text(item['event_name'])} · {summary_text(title)} · {status}", ""])
 
     report = "\n".join(lines)
     print(report)
@@ -828,49 +240,103 @@ def collect_events(client: genai.Client, preview_webhook: str = "") -> None:
         raise SystemExit("일부 행사 조회 또는 전송에 실패했습니다. 실행 요약을 확인하세요.")
 
 
-def send_discord_card(webhook_url: str, task: dict, item: dict, png_bytes: bytes, *,
-                      verify: bool = False) -> None:
-    event_name = str(item.get("event_name") or task["label"]).strip()
-    title = str(item.get("title") or "새 공지 확인").strip()
-    booking_url = str(item.get("booking_url") or "").strip()
-    source_url = str(item.get("source_url") or "").strip()
+def materials(key, item):
+    """Fetch originals only at delivery, never during dry runs or for unchanged events."""
+    note = item.get("notice")
+    if not note:
+        if item["_id"] not in ("howlsoup:27", "furryjoa:2027"):
+            return []
+        url, images = kr_source.poster(key)
+        note = {"source_url": url, "kind": "poster"}
+    else:
+        url = note["source_url"]
+        images = note["image_urls"] if note["_direct"] else notice_media.discover_images(
+            key, url, note["image_urls"], note["kind"])
+    return notice_media.get_media(key, note, {url: images}) if images else []
 
-    # <>로 URL을 감싸 디스코드 기본 링크 미리보기를 끄고 카드 이미지만 깔끔하게 노출
-    links = []
-    if is_valid_url(booking_url):
-        links.append(f"[예매 페이지 바로가기](<{booking_url}>)")
-    if is_valid_url(source_url):
-        links.append(f"[공식 출처 확인](<{source_url}>)")
 
-    content_lines = [f"**[{event_name}]** {title}"]
-    if links:
-        content_lines.append(" | ".join(links))
-
-    payload = {
-        "username": "행사 공지 알리미",
-        "content": "\n".join(content_lines),
-        "allowed_mentions": {"parse": []},
-    }
-
-    filename = f"ticket_{item.get('_fingerprint', 'sample')}.png"
+def deliver(client, key, webhook, task, item, *, verify=False):
     try:
-        resp = requests.post(
-            webhook_url,
-            params={"wait": "true"} if verify else None,
-            data={"payload_json": json.dumps(payload, ensure_ascii=False)},
-            files={"file": (filename, png_bytes, "image/png")},
-            timeout=20,
-        )
-        resp.raise_for_status()
-        if verify:
-            message = resp.json()
-            if not message.get("id") or not any(
-                a.get("filename") == filename and a.get("size", 0) > 0
-                for a in message.get("attachments", [])
-            ):
-                raise RuntimeError("디스코드 카드 첨부를 확인할 수 없습니다.")
+        originals = materials(key, item)
+    except Exception as exc:
+        print(f"[{key}] 원본 조회 실패 ({type(exc).__name__}) · 공지 링크로 대체")
+        originals = []
+    crops = []
+    if originals and item.get("notice", {}).get("kind") == "merch":
+        try:
+            crops = goods.crops(client, MODEL_NAME, item, originals)
+        except Exception as exc:
+            print(f"[{key}] 상품 사진 구분 실패 ({type(exc).__name__}) · 원본만 첨부")
+    png = render_ticket_stub_card(task, item, crops=crops)
+    count = send_discord_card(webhook, task, item, png, originals=originals, verify=verify)
+    status = f"메시지 및 카드 첨부 확인 · 공식 이미지 {count}장 · 상품 사진 {sum(map(bool, crops))}개"
+    print(f"[{key}] {status}")
+    return status
+
+
+def discord_text(value):
+    return re.sub(r"([\\*_`~\[\]<>|])", r"\\\1", announcements.plain(value, 480))
+
+
+def discord_link(label, url):
+    return f"[{label}](<{quote(url, safe=':/?=&%#._-+~')}>)"
+
+
+def send_discord_card(webhook_url: str, task: dict, item: dict, png_bytes: bytes, *,
+                      originals=(), verify=False) -> int:
+    name = discord_text(item.get("event_name") or task["label"])
+    title = discord_text(item.get("title") or "새 공지 확인")
+    if item.get("_preview"):
+        title = "[테스트] " + discord_text(item["title"].removeprefix("[테스트] "))
+    content = [f"**[{name}]** {title}"]
+    note = item.get("notice") or {}
+    if note.get("summary"):
+        content.append(discord_text(note["summary"]))
+    if note.get("products"):
+        products = [discord_text(p["name"]) + (" " + discord_text(p["price"]) if p["price"] else "")
+                    for p in note["products"]]
+        line = " · ".join(products)
+        content.append(line if len(line) <= 680 else line[:655] + "… 전체 목록은 원문 참고")
+    links = []
+    for label, field in (("예매 페이지", "booking_url"), ("공식 공지", "source_url")):
+        url = item.get(field)
+        if is_valid_url(url):
+            link = discord_link(label, url)
+            if len(link) <= 850:
+                links.append(link)
+    footer = "\n" + "  |  ".join(links) if links else ""
+    body = "\n".join(content)
+    room = 1950 - len(footer)
+    if len(body) > room:
+        body = body[:room - 1].rstrip("\\") + "…"
+    payload = {"username": "행사 공지 알리미", "content": body + footer,
+               "allowed_mentions": {"parse": []}}
+    filename = f"ticket_{item.get('_fingerprint', 'sample')}.png"
+    files = {"files[0]": (filename, png_bytes, "image/png")}
+    for i, (_, raw) in enumerate(originals, start=1):
+        mime = goods.mime_type(raw)
+        ext = mime.split("/")[-1]
+        files[f"files[{i}]"] = (f"official_{i}.{ext}", raw, mime)
+    try:
+        # Retry only explicit non-delivery (rate limit or an oversized upload).
+        for attempt in range(3):
+            resp = requests.post(webhook_url, params={"wait": "true"},
+                                 data={"payload_json": json.dumps(payload, ensure_ascii=False)},
+                                 files=files, timeout=(8, 35))
+            if resp.status_code == 429 and attempt < 2:
+                time.sleep(min(15, max(1, float(resp.json().get("retry_after", 2)))))
+                continue
+            if resp.status_code == 413 and len(files) > 1 and attempt < 2:
+                files = {"files[0]": files["files[0]"]}
+                continue
+            resp.raise_for_status()
+            if verify:
+                message = resp.json()
+                received = {a.get("filename") for a in message.get("attachments", []) if a.get("size", 0) > 0}
+                if not message.get("id") or not all(f[0] in received for f in files.values()):
+                    raise RuntimeError("디스코드 첨부를 확인할 수 없습니다.")
+            return len(files) - 1
     except requests.RequestException as exc:
-        # HTTPError 문자열과 traceback에는 비밀 웹훅 URL이 들어갈 수 있다.
         status = exc.response.status_code if exc.response is not None else type(exc).__name__
         raise RuntimeError(f"Discord 웹훅 요청 실패 ({status})") from None
 
@@ -961,7 +427,7 @@ def main() -> None:
     modes.add_argument(
         "--send-preview",
         action="store_true",
-        help="실제 수집한 행사 카드 최대 3장을 테스트로 보내고 전송 이력은 변경하지 않습니다.",
+        help="실제 수집한 행사·공지 카드 최대 4장을 테스트로 보내고 전송 이력은 변경하지 않습니다.",
     )
     modes.add_argument(
         "--save-sample",
@@ -969,7 +435,11 @@ def main() -> None:
         default=None,
         help="디스코드 전송 없이 지정한 폴더에 샘플 PNG 카드를 저장합니다.",
     )
+    parser.add_argument("--merch-demo", action="store_true",
+                        help="실제 굿즈가 없으면 테스트에 과거 공식 출판물 예시를 추가합니다.")
     args = parser.parse_args()
+    if args.merch_demo and not args.send_preview:
+        parser.error("--merch-demo는 --send-preview 전용입니다.")
 
     if args.save_sample:
         run_test_cards(save_dir=Path(args.save_sample))
@@ -989,7 +459,7 @@ def main() -> None:
         raise SystemExit("DISCORD_WEBHOOK_URL 설정이 필요합니다.")
     with vertex_client() as client:
         if args.send_preview:
-            collect_events(client, preview_webhook=webhook_url)
+            collect_events(client, preview_webhook=webhook_url, merch_demo=args.merch_demo)
         else:
             run_monitor(client, webhook_url, dry_run=args.dry_run)
 
@@ -1006,43 +476,61 @@ def run_monitor(client: genai.Client, webhook_url: str, *, dry_run: bool) -> Non
             failed = True
         group = state.setdefault(task["key"], {"sent_hashes": [], "history": []})
         snapshots = group.setdefault("snapshots", {})
+        sent = group.setdefault("notice_ids", {})
         count = 0
         for item in items:
             identity = item["_id"]
             previous = snapshots.get(identity, {})
             snapshot, changes = events.compare(item, previous)
+            pending = []
             if changes:
+                title = " · ".join(changes) + (" 업데이트" if previous else "")
+                pending.append({**item, "title": title})
+            elif not dry_run and snapshot != previous:
+                snapshots[identity] = snapshot
+                changed = True
+
+            # Separate notices can share a publication date. They are acknowledged independently.
+            for note in item["notices"]:
+                if note["_uid"] not in sent:
+                    pending.append(announcements.notice_item(item, note))
+            for card in pending:
                 count += 1
-                item["title"] = " · ".join(changes)
-                if previous:
-                    item["title"] += " 업데이트"
-                print(f"[{key}] {summary_text(item['event_name'])} · {item['title']}")
+                print(f"[{key}] {summary_text(card['event_name'])} · {summary_text(card['title'])}")
                 if dry_run:
                     continue
-                basis = json.dumps([identity, snapshot], sort_keys=True)
-                item["_fingerprint"] = hashlib.sha256(basis.encode()).hexdigest()[:16]
+                note = card.get("notice")
+                basis = note["_uid"] if note else json.dumps([identity, snapshot], sort_keys=True)
+                card["_fingerprint"] = hashlib.sha256(basis.encode()).hexdigest()[:16]
                 try:
                     if count > 1:
-                        time.sleep(1)
-                    png = render_ticket_stub_card(task, item)
-                    send_discord_card(webhook_url, task, item, png)
+                        time.sleep(1.2)
+                    deliver(client, key, webhook_url, task, card, verify=True)
                 except Exception as exc:
                     failed = True
                     print(f"[{key}] 카드 생성 또는 전송 실패 ({type(exc).__name__})")
-                    continue  # Leave this edition unchanged so the next run retries it.
-                print(f"[{key}] 개별 티켓 카드 전송 완료 · {summary_text(item['event_name'])}")
-                group["sent_hashes"] = (group["sent_hashes"] + [item["_fingerprint"]])[-50:]
+                    continue
+                if note:
+                    sent[note["_uid"]] = item["event_end_date_iso"]
+                else:
+                    snapshots[identity] = snapshot
+                print(f"[{key}] 개별 카드 전송 완료 · {summary_text(card['event_name'])}")
+                group["sent_hashes"] = (group["sent_hashes"] + [card["_fingerprint"]])[-50:]
                 group["history"] = (group["history"] + [{
-                    "notified_at": now.date().isoformat(), "event_name": item["event_name"],
-                    "title": item["title"], "ticket_start": item["ticket_start"],
-                    "event_date_venue": item["event_date_venue"], "details": item.get("details", "")[:180],
+                    "notified_at": now.date().isoformat(), "event_name": card["event_name"],
+                    "title": card["title"], "kind": note["kind"] if note else "ticket",
+                    "event_date_venue": card["event_date_venue"], "details": card.get("details", "")[:180],
                 }])[-50:]
-            if not dry_run and snapshot != previous:
-                snapshots[identity] = snapshot
+                save_state(state)
                 changed = True
         if not problems:
             mode = " · 전송 및 저장 생략" if dry_run else ""
             print(f"[{key}] Google 검색 확인 · 새 공지 {count}건{mode}")
+    if changed:
+        cutoff = (now.date() - timedelta(days=60)).isoformat()
+        for task in TASKS:
+            group = state.get(task["key"], {})
+            group["notice_ids"] = {uid: end for uid, end in group.get("notice_ids", {}).items() if end >= cutoff}
 
     if changed:
         save_state(state)

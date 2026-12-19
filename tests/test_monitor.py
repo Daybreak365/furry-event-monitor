@@ -43,6 +43,14 @@ class MonitorTest(unittest.TestCase):
             return_value=(Credentials("test-token"), "test-project")))
         self.vertex = self.enterContext(patch("httpx.Client.send"))
         self.discord = self.enterContext(patch("requests.post"))
+        self.direct_kr = self.enterContext(patch("kr_source.collect", return_value=[]))
+        self.direct_jp = self.enterContext(patch("kemoket_source.collect", return_value=[]))
+        self.enterContext(patch("kr_source.poster", return_value=("", [])))
+        self.enterContext(patch("notice_media.discover_images", return_value=[]))
+        self.enterContext(patch("monitor.time.sleep"))
+        self.discord.return_value.json.side_effect = lambda: {
+            "id": "123", "attachments": [{"filename": f[0], "size": len(f[1])}
+                for f in self.discord.call_args.kwargs["files"].values()]}
         self.render = self.enterContext(patch("monitor.render_ticket_stub_card", return_value=b"png"))
         self.pages = self.enterContext(patch("official_pages.fetch_pages", return_value={}))
         clock = self.enterContext(patch("monitor.datetime"))
@@ -213,6 +221,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_preview_only_verifies_discord_message_and_attachment(self):
         os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
+        self.discord.return_value.json.side_effect = None
         self.discord.return_value.json.return_value = {
             "id": "123", "attachments": [{"filename": "ticket_sample.png", "size": 321}]}
         self.vertex.side_effect = self.batch(howlsoup=reply(result(self.item)))
@@ -236,3 +245,76 @@ class MonitorTest(unittest.TestCase):
                 self.invoke("--send-preview", option)
         self.vertex.assert_not_called()
         self.discord.assert_not_called()
+
+    def test_same_day_notices_retry_independently_and_keep_query_ids(self):
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
+        url = self.item["source_url"]
+        notice = {"kind": "merch", "title": "공식 굿즈", "source_url": url,
+                  "published_iso": "2026-12-18", "products": [{"name": "키링", "price": "5,000원"}]}
+        event = {**self.item, "ticket_start_iso": "", "notices": [
+            {**notice, "source_url": url + "&utm_source=test", "title": "같은 공지"},
+            {**notice, "source_url": url.replace("705", "706"), "title": "추가 상품"},
+            {**notice, "source_url": "https://x.com/unofficial/status/1"},
+            {**notice, "source_url": "https://x.com/HowlSoup/status/98", "published_iso": "2027-01-01"},
+        ]}
+        self.direct_kr.return_value = [notice]
+        self.vertex.side_effect = self.batch(howlsoup=reply(result(event))) * 3
+        self.discord.side_effect = [self.discord.return_value, requests.HTTPError("failure")]
+        with self.assertRaises(SystemExit):
+            self.invoke()
+        self.assertEqual(self.discord.call_count, 2)
+        self.assertEqual(len(monitor.load_state()["kr_furry"]["notice_ids"]), 1)
+        self.direct_kr.return_value = []
+        self.discord.side_effect = None
+        self.invoke()
+        self.invoke()
+        self.assertEqual(self.discord.call_count, 3)
+        self.assertIn("uid=706", self.discord.call_args.kwargs["data"]["payload_json"])
+        self.assertEqual(len(monitor.load_state()["kr_furry"]["notice_ids"]), 2)
+
+    def test_map_keeps_one_id_across_direct_and_search_only_runs(self):
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
+        url = "https://skypalette.jp/kemoket/list.html"
+        note = {"kind": "map", "title": "배치도", "source_url": url}
+        self.direct_jp.return_value = [{**note, "published_iso": "2026-12-03",
+                                       "image_urls": ["https://skypalette.jp/kemoket/img/map_2027.jpg"]}]
+        item = {"event_name": "신춘 케모켓", "event_date_iso": "2027-01-24",
+                "source_url": url, "notices": [note]}
+        self.vertex.side_effect = self.batch(kemoket=reply(result(item))) * 2
+        with patch("notice_media.get_media", return_value=[]):
+            self.invoke()
+            self.direct_jp.return_value = []
+            self.invoke()
+        self.discord.assert_called_once()
+
+    def test_archive_demo_only_in_preview_and_never_replaces_real_merch(self):
+        os.environ["DISCORD_WEBHOOK_URL"] = "https://example.invalid/hook"
+        with self.assertRaises(SystemExit):
+            self.invoke("--merch-demo")
+        note = {"kind": "merch", "title": "굿즈 공개", "source_url": "https://x.com/HowlSoup/status/1234"}
+        item = {**self.item, "notices": [note, {**note, "source_url": "https://twitter.com/howlsoup/status/1234/photo/1"}]}
+        self.vertex.side_effect = self.batch(howlsoup=reply(result(self.item))) + self.batch(howlsoup=reply(result(item)))
+        with patch("monitor.materials", return_value=[]), patch("monitor.save_state") as save:
+            self.invoke("--send-preview", "--merch-demo")
+            self.assertEqual(self.discord.call_count, 2)
+            self.assertIn("과거 자료", self.discord.call_args.kwargs["data"]["payload_json"])
+            self.discord.reset_mock()
+            self.invoke("--send-preview", "--merch-demo")
+            self.assertEqual(self.discord.call_count, 2)
+            self.assertIn("굿즈 공개", self.discord.call_args_list[0].kwargs["data"]["payload_json"])
+            self.assertNotIn("과거 자료", str(self.discord.call_args_list))
+            save.assert_not_called()
+        self.assertFalse(self.state.exists())
+
+    def test_long_merchandise_list_keeps_source_and_checked_attachments(self):
+        url = "https://example.org/" + "a" * 795
+        note = {"products": [{"name": "키링" * 20, "price": "5,000원"}] * 40, "summary": "안내" * 240}
+        event = {**self.item, "notice": note, "source_url": url}
+        count = monitor.send_discord_card("https://example.invalid", {}, event, b"abc",
+                                          originals=[("poster", b"jpeg")], verify=True)
+        sent = self.discord.call_args.kwargs
+        self.assertEqual(count, 1)
+        self.assertEqual(sent["files"]["files[1]"][0], "official_1.jpeg")
+        content = json.loads(sent["data"]["payload_json"])["content"]
+        self.assertLessEqual(len(content), 1950)
+        self.assertTrue(content.endswith(url + ">)"))
