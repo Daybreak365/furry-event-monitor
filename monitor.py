@@ -185,6 +185,21 @@ def scan(client: genai.Client, now: datetime, watch=()):
                 429: "호출 한도·용량 확인 필요",
             }.get(code, type(exc).__name__)
             problems.append(f"조회 실패 ({code or 'Vertex AI'} · {detail})")
+        if key == "other" and metadata and discovery.needs_wide_search(metadata.web_search_queries):
+            print("[other] 지역·단체에 치우친 검색 보완 · 독립 전국 검색")
+            try:
+                more, broad = search_json(client, discovery.nationwide_prompt(now))
+                if not isinstance(more.get("events"), list):
+                    raise ValueError("전국 검색 결과 형식 오류")
+                fresh, leads = discovery.split(more["events"], more.get("candidates"), broad, now.date())
+                records.extend(fresh)
+                confirmed = {events.compact(row["event_name"]) for row in records}
+                candidates = list({events.compact(row["event_name"]): row for row in candidates + leads
+                                   if events.compact(row["event_name"]) not in confirmed}.values())[:30]
+                metadata.web_search_queries = (metadata.web_search_queries or []) + (broad.web_search_queries or [])
+                metadata.grounding_chunks = (metadata.grounding_chunks or []) + (broad.grounding_chunks or [])
+            except Exception as exc:
+                problems.append(f"전국 보완 검색 실패 ({type(exc).__name__})")
         listed = post_sources.apply_ticket(records, listed, ticket)
         items, issues = events.inventory(key, records, listed, now.date())
         problems.extend(issues)

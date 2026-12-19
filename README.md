@@ -87,7 +87,7 @@ Google Cloud 권한 요청이 나오면 계정과 대상 프로젝트를 확인�
 
 ## 요금과 권한
 
-- 모델과 검색 사용량은 [Google Cloud 요금](https://cloud.google.com/model-garden/pricing)이 적용됩니다. 일반 실행과 `collect_only`, `dry_run`, `send_preview`는 각각 기본 6회 모델을 호출합니다. 각 호출의 검색어 개수는 달라질 수 있습니다. 누락된 예매 시작일을 확인하기 위한 X 이미지 판독은 실행당 최대 1회 추가됩니다. 전송할 실제 굿즈 공지에 원본 사진이 있는 경우 그 공지당 이미지 분석 1회가 추가됩니다. [개발자 크레딧](https://me.developers.google.com/benefits)이 연결된 결제 계정을 확인하세요. 다른 서비스가 사용한 금액도 고려해야 합니다. 남은 크레딧을 초과하거나 적용 대상에서 제외된 사용료는 별도로 청구될 수 있습니다.
+- 모델과 검색 사용량은 [Google Cloud 요금](https://cloud.google.com/model-garden/pricing)이 적용됩니다. 일반 실행과 `collect_only`, `dry_run`, `send_preview`는 각각 기본 6회 모델을 호출합니다. 각 호출의 검색어 개수는 달라질 수 있습니다. 국내 탐색에서 전국 단위 검색어가 확인되지 않으면 단체명이나 특정 지역을 주지 않고 전국 검색을 1회 추가합니다. 누락된 예매 시작일을 확인하기 위한 X 이미지 판독은 실행당 최대 1회 추가됩니다. 전송할 실제 굿즈 공지에 원본 사진이 있는 경우 그 공지당 이미지 분석 1회가 추가됩니다. [개발자 크레딧](https://me.developers.google.com/benefits)이 연결된 결제 계정을 확인하세요. 다른 서비스가 사용한 금액도 고려해야 합니다. 남은 크레딧을 초과하거나 적용 대상에서 제외된 사용료는 별도로 청구될 수 있습니다.
 - [예산 알림](https://console.cloud.google.com/billing/budgets)은 지출을 자동으로 중단하지 않습니다. 실행을 중단하려면 Actions에서 이 워크플로의 **Disable workflow**를 선택하세요.
 - [Workload Identity Federation](https://github.com/google-github-actions/auth#preferred-direct-workload-identity-federation)으로 이 저장소의 소유자 ID, 저장소 ID, `main` 브랜치, `.github/workflows/monitor.yml`, 예약·수동 실행을 확인합니다. 전용 역할 `furryEventPredict`에 모델 호출과 서비스 사용 권한(`aiplatform.endpoints.predict`, `serviceusage.services.use`)만 부여합니다. 다른 저장소에서 사용하려면 설정 스크립트와 워크플로의 신뢰 조건을 먼저 검토하세요.
 

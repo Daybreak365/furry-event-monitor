@@ -21,10 +21,10 @@ def result(*items):
     return json.dumps({"events": list(items)})
 
 
-def reply(text, *, searched=True, references=None):
+def reply(text, *, searched=True, references=None, query="국내 퍼리 컨벤션 event schedule"):
     candidate = {"content": {"role": "model", "parts": [{"text": text}]}}
     if searched:
-        candidate["groundingMetadata"] = {"webSearchQueries": ["event schedule"]}
+        candidate["groundingMetadata"] = {"webSearchQueries": [query]}
         if references:
             candidate["groundingMetadata"]["groundingChunks"] = references
     return httpx.Response(200, json={"candidates": [candidate]})
@@ -385,3 +385,20 @@ class MonitorTest(unittest.TestCase):
         body = self.vertex.call_args_list[len(events.TARGETS) + list(events.TARGETS).index("other")].args[0]
         self.assertIn(name, json.loads(body.content)["contents"][0]["parts"][0]["text"])
         self.assertEqual(monitor.load_state()["domestic_watch"][0]["until"], "2027-03-08")
+
+    def test_local_queries_trigger_independent_nationwide_search(self):
+        summary = Path(self.tmp) / "summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        url = "https://example.org/con"
+        event = {"event_name": "예시 행사 1회", "country_code":"KR", "event_type":"convention",
+                 "source_type":"organizer", "source_url":url,"event_date_iso":"2027-05-10","venue":"강릉"}
+        sources = [{"web":{"title":"행사 첫 공지", "uri":url}}]
+        batch = self.batch(other=reply(result(),query="광주 발자국단"))
+        batch.insert(list(events.TARGETS).index("other")+1, reply(result(event), references=sources))
+        self.vertex.side_effect = batch
+        self.invoke("--collect-only")
+        self.assertEqual(self.vertex.call_count, len(events.TARGETS)+1)
+        self.assertIn("예시 행사 1회", summary.read_text())
+        self.assertIn("광주 발자국단 / 국내 퍼리", summary.read_text())
+        self.assertFalse(self.state.exists())
+        self.discord.assert_not_called()
