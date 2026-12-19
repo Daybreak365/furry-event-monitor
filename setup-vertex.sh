@@ -28,8 +28,32 @@ condition+=" && assertion.event_name in ['schedule', 'workflow_dispatch']"
 
 cloud() { gcloud --quiet --project="$project" "$@"; }
 pool_cmd() { cloud iam workload-identity-pools "$@" --location=global; }
-provider_cmd() { pool_cmd providers "$@" --workload-identity-pool="$pool"; }
+provider_cmd() { wait_for_iam pool_cmd providers "$@" --workload-identity-pool="$pool"; }
 role_cmd() { gcloud --quiet iam roles "$@" --project="$project"; }
+
+# IAM writes can succeed before the next request can see the resource. Keep
+# diagnostics on stderr so that a partial response can never become a list.
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+not_found() { grep -Eq 'NOT_FOUND|HTTPError 404' "$err"; }
+iam_error() { cat "$err" >&2; exit 1; }
+wait_for_iam() {
+  local delay result
+  for delay in 0 5 10 15 30 60 60 60 60; do
+    if (( delay )); then
+      echo "Google IAM에 설정이 반영되기를 기다립니다. ${delay}초 후 다시 시도합니다." >&2
+      sleep "$delay"
+    fi
+    if result=$("$@" 2>"$err"); then
+      cat "$err" >&2
+      printf '%s\n' "$result"
+      return 0
+    fi
+    not_found || iam_error
+  done
+  cat "$err" >&2
+  die "IAM 조회가 계속 실패합니다. 프로젝트 $project, 위치 global, 풀 $pool 상태를 확인하세요."
+}
 
 number=$(cloud projects describe "$project" --format='value(projectNumber)')
 [[ "$number" =~ ^[0-9]+$ ]] || die "프로젝트 번호를 확인할 수 없습니다."
@@ -42,24 +66,31 @@ cloud services enable aiplatform.googleapis.com iam.googleapis.com sts.googleapi
 
 pool_path="projects/$number/locations/global/workloadIdentityPools/$pool"
 provider_path="$pool_path/providers/$provider"
-if ! pool_cmd describe "$pool" >/dev/null 2>&1; then
-  pool_cmd create "$pool" --display-name="Furry event monitor"
+if ! current_pool=$(pool_cmd describe "$pool" --format=json 2>"$err"); then
+  not_found || iam_error
+  # A second run may see a stale 404 for a pool that was just created.
+  if ! pool_cmd create "$pool" --display-name="Furry event monitor" 2>"$err"; then
+    grep -q 'ALREADY_EXISTS' "$err" || iam_error
+  fi
+  current_pool=$(wait_for_iam pool_cmd describe "$pool" --format=json)
 fi
+jq -e --arg name "$pool_path" '.name == $name and .state == "ACTIVE" and .disabled != true' \
+  <<<"$current_pool" >/dev/null || die "활성 상태인 전용 인증 풀을 확인할 수 없습니다."
+
 # Never extend trust to an unrelated provider sharing the same pool.
 existing=$(provider_cmd list --format=json)
-jq -e --arg expected "$provider_path" 'all(.[]; .name == $expected)' <<<"$existing" >/dev/null ||
+jq -e --arg expected "$provider_path" 'type == "array" and all(.[]; .name == $expected)' <<<"$existing" >/dev/null ||
   die "동일한 풀에 다른 인증 공급자가 있어 중단했습니다."
 if [[ $(jq length <<<"$existing") == 0 ]]; then
   provider_cmd create-oidc "$provider" --issuer-uri="$issuer" \
-    --attribute-mapping="$mapping" --attribute-condition="$condition"
-else
-  current=$(provider_cmd describe "$provider" --format=json)
-  jq -e --arg cond "$condition" --arg issuer "$issuer" '
-    .oidc.issuerUri == $issuer and .attributeCondition == $cond and
-    .attributeMapping["attribute.repository_id"] == "assertion.repository_id" and
-    (.disabled != true)' <<<"$current" >/dev/null ||
-    die "기존 GitHub 인증 공급자 설정이 다릅니다. 자동으로 덮어쓰지 않았습니다."
+    --attribute-mapping="$mapping" --attribute-condition="$condition" >/dev/null
 fi
+current=$(provider_cmd describe "$provider" --format=json)
+jq -e --arg cond "$condition" --arg issuer "$issuer" '
+  .oidc.issuerUri == $issuer and .attributeCondition == $cond and
+  .attributeMapping["attribute.repository_id"] == "assertion.repository_id" and
+  (.disabled != true)' <<<"$current" >/dev/null ||
+  die "GitHub 인증 공급자 설정이 다릅니다. 자동으로 덮어쓰지 않았습니다."
 
 if current_role=$(role_cmd describe "$role" --format=json 2>/dev/null); then
   jq -e --arg perms "$permissions" '
