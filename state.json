@@ -1,10 +1,149 @@
 {
   "kr_furry": {
-    "sent_hashes": [],
-    "history": []
+    "sent_hashes": [
+      "3a1d46f456ee7d91",
+      "cd3c0fdfacc6a194",
+      "41e81b6ded5a20ad",
+      "26fc0f25f4c47f98",
+      "03d18e77de8bf226",
+      "8c6797a73fa878f0"
+    ],
+    "history": [
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "하울수프 27",
+        "title": "예매·추가 판매 공지",
+        "kind": "ticket",
+        "event_date_venue": "2027-01-16 · 10:00-17:00 · 수원메쎄 HALL 2",
+        "details": "윗치폼에서 2027년 1월 5일 23:00까지 예매합니다. 얼리+ 10:00 25,000원, 얼리 11:00 23,000원, 기본 12:00 20,000원, 현장 13:00 25,000원입니다. 퍼슈터 옵션은 입장권과 별도로 10,000원입니다."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "하울수프 27",
+        "title": "귀가택배 및 사전택배 안내",
+        "kind": "general",
+        "event_date_venue": "2027-01-16 · 10:00-17:00 · 수원메쎄 HALL 2",
+        "details": "행사장 내 택배 서비스 배송대장을 통해 귀가택배를 지원합니다. 부스 참가자를 위한 사전택배도 함께 진행됩니다."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "하울수프 27",
+        "title": "입장 특전 공개",
+        "kind": "general",
+        "event_date_venue": "2027-01-16 · 10:00-17:00 · 수원메쎄 HALL 2",
+        "details": "5명의 협력 작가님이 작업해 주신 하울수프 27의 입장 특전이 공개되었습니다. 모든 참관객에게 동일한 특전이 지급됩니다."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "하울수프 27",
+        "title": "특별 굿즈 공개",
+        "kind": "merch",
+        "event_date_venue": "2027-01-16 · 10:00-17:00 · 수원메쎄 HALL 2",
+        "details": "Sigono에서 준비한 Beastfolk Barber의 특별한 일러스트 카드를 행사장애서 만나보실 수 있습니다."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "하울수프 27",
+        "title": "자원봉사자 선정 안내",
+        "kind": "volunteer",
+        "event_date_venue": "2027-01-16 · 10:00-17:00 · 수원메쎄 HALL 2",
+        "details": "하울수프 27 자원봉사 신청자 중 선정되신 분들을 대상으로 안내 메일이 발송되었습니다. 스팸 메일함을 확인해 주세요."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "퍼리조아 2027",
+        "title": "행사 테마와 참가 복장 안내",
+        "kind": "general",
+        "event_date_venue": "2027-02-27~2027-02-28 · 고양 국제청소년문화센터",
+        "details": "2027년 테마는 ‘스카이펑크 보야지’입니다. 테마 의상 없이도 참가할 수 있습니다."
+      }
+    ],
+    "snapshots": {
+      "howlsoup:27": {
+        "ticket_start_iso": "2026-12-19",
+        "ticket_time": "00:00",
+        "price": "20,000원",
+        "booking_url": "https://witchform.com/payform/?uuid=HSHKGSFEEK",
+        "event_date_iso": "2027-01-16",
+        "event_end_date_iso": "2027-01-16",
+        "event_time": "10:00-17:00",
+        "venue": "수원메쎄 HALL 2",
+        "sale_notice": "2026-11-24"
+      },
+      "furryjoa:2027": {
+        "event_date_iso": "2027-02-27",
+        "event_end_date_iso": "2027-02-28",
+        "venue": "고양 국제청소년문화센터"
+      }
+    },
+    "notice_ids": {
+      "9839b2096b0ab447d63bdb5a": "2027-01-16",
+      "b48140cc57804efbb7d47149": "2027-01-16",
+      "e463287b625f84dbd493b97b": "2027-01-16",
+      "43e0f5af223b5d422fd515b8": "2027-01-16",
+      "658732863c0600db548c4987": "2027-02-28"
+    }
   },
   "kemoket": {
-    "sent_hashes": [],
-    "history": []
-  }
+    "sent_hashes": [
+      "c2f2c3d5e807219d",
+      "1eb874eaa71ab7e8",
+      "cf322ce5f5882196",
+      "4d91c715d62813af"
+    ],
+    "history": [
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "신춘 케모켓 결 (新春けもケット結)",
+        "title": "서클 목록과 부스 배치도 공개",
+        "kind": "map",
+        "event_date_venue": "2027-01-24 · 12:00-16:00 · TRC 東京流通センター",
+        "details": "공식 서클 목록에서 부스 번호를 찾고 전체 배치도에서 위치를 확인하세요."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "신춘 케모켓 결 (新春けもケット結)",
+        "title": "퍼슈트 교류 구역 안내",
+        "kind": "fursuit",
+        "event_date_venue": "2027-01-24 · 12:00-16:00 · TRC 東京流通センター",
+        "details": "관람·촬영 행사 입장 후 추가 요금 없음 · 퍼슈트 착용 4,500엔 별도 · 탈의실 포함 · 착용 참가 예정 13:00–16:00 · 예정 장소 제2전시실 2층 F실"
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "신춘 케모켓 결 (新春けもケット結)",
+        "title": "퍼슈트 참가 캐릭터 목록 공개",
+        "kind": "general",
+        "event_date_venue": "2027-01-24 · 12:00-16:00 · TRC 東京流通センター",
+        "details": "교류 구역에 참가하는 캐릭터 목록을 공식 페이지에서 확인하세요."
+      },
+      {
+        "notified_at": "2026-12-20",
+        "event_name": "신춘 케모켓 결 (新春けもケット結)",
+        "title": "서클 참가 안내 PDF 발송",
+        "kind": "schedule",
+        "event_date_venue": "2027-01-24 · 12:00-16:00 · TRC 東京流通センター",
+        "details": "신춘 케모ケット 結 서클 참가자를 대상으로 안내 PDF가 메일로 발송되었습니다. 수신 지연이 있을 수 있으니 하루 정도 대기 후 확인 부탁드립니다."
+      }
+    ],
+    "snapshots": {
+      "kemoket:2027-spring": {
+        "event_date_iso": "2027-01-24",
+        "event_end_date_iso": "2027-01-24",
+        "event_time": "12:00-16:00",
+        "venue": "TRC 東京流通センター"
+      }
+    },
+    "notice_ids": {
+      "78abb4c3bed8be8995e59200": "2027-01-24",
+      "cd180122e2590081c8432e68": "2027-01-24",
+      "fe8b53bc20315b3b8e6c30d6": "2027-01-24",
+      "7200e8f7d7d36734fbf1fc0a": "2027-01-24"
+    }
+  },
+  "domestic_watch": [
+    {
+      "event_name": "광주 발자국단",
+      "until": "2027-02-18"
+    }
+  ]
 }
